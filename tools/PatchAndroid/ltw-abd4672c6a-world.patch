@@ -44,17 +44,156 @@
  #include "libraryinternal.h"
  #include "GL/gl.h"
  #include "conversion.h"
-@@ -404,7 +405,61 @@
+@@ -270,99 +271,9 @@
+     }
+ }
+ 
+-static int num_channel_bits(GLenum type) {
+-    switch (type) {
+-        case GL_BYTE: return sizeof(GLbyte);
+-        case GL_UNSIGNED_BYTE: return sizeof(GLubyte);
+-        case GL_SHORT: return sizeof(GLshort);
+-        case GL_UNSIGNED_SHORT: return sizeof(GLushort);
+-        case GL_INT: return sizeof(GLint);
+-        case GL_UNSIGNED_INT: return sizeof(GLuint);
+-        case GL_HALF_FLOAT: return sizeof(GLhalf);
+-        case GL_FLOAT: return sizeof(GLfloat);
+-        default:
+-            return -1;
+-    }
+-}
+-
+-#define INTEGER_NARROW_NORMALIZE(INTYPE, OUTTYPE) \
+-static inline OUTTYPE normalize_##INTYPE##_to_##OUTTYPE(INTYPE input) { \
+-    const unsigned input_bits = sizeof(INTYPE) * 8; \
+-    const unsigned output_bits = sizeof(INTYPE) * 8; \
+-    return (OUTTYPE)(input >> (input_bits - output_bits)); \
+-}
+-
+-INTEGER_NARROW_NORMALIZE(GLuint, GLubyte)
+-INTEGER_NARROW_NORMALIZE(GLint, GLbyte)
+-INTEGER_NARROW_NORMALIZE(GLushort, GLubyte)
+-INTEGER_NARROW_NORMALIZE(GLshort, GLbyte)
+-INTEGER_NARROW_NORMALIZE(GLuint, GLushort)
+-INTEGER_NARROW_NORMALIZE(GLint, GLshort)
+-
+-static inline GLuint normalize_GLubyte_to_GLuint(GLubyte input) {
+-    return input | input << 8 | input << 16 | input << 24;
+-}
+-
+-static inline GLuint normalize_GLushort_to_GLuint(GLushort input) {
+-    return input | input << 16;
+-}
+-
+-static inline GLuint normalize_GLubyte_to_GLushort(GLubyte input) {
+-    return input | input << 8;
+-}
+-
+-#define FLOAT_NARROW_NORMALIZE(INTYPE, INMAX) \
+-static inline GLfloat normalize_##INTYPE##_to_GLfloat(INTYPE input) { \
+-    return (float)input / (float)INMAX; \
+-} \
+-
+-#define FLOAT_EXPAND_NORMALIZE(OUTTYPE, OUTMAX) \
+-static inline OUTTYPE normalize_GLfloat_to_##OUTTYPE(GLfloat input) { \
+-    return (OUTTYPE) (input * (float)OUTMAX); \
+-} \
+-
+-#define FLOAT_NORMALIZE(...) FLOAT_NARROW_NORMALIZE(__VA_ARGS__) FLOAT_EXPAND_NORMALIZE(__VA_ARGS__)
+-
+-FLOAT_NORMALIZE(GLubyte, UINT8_MAX)
+-FLOAT_NORMALIZE(GLbyte, INT8_MAX)
+-FLOAT_NORMALIZE(GLushort, UINT16_MAX)
+-FLOAT_NORMALIZE(GLshort, INT16_MAX)
+-FLOAT_NORMALIZE(GLuint, UINT32_MAX)
+-FLOAT_NORMALIZE(GLint, INT32_MAX)
+-
+-#define CONVERT(INTYPE, OUTTYPE, INCHANNELS, OUTCHANNELS, WRITER) \
+-static void convert_##INTYPE##_##INCHANNELS##_to_##OUTTYPE##_##OUTCHANNELS(GLuint unpack_row_length, GLuint height, const INTYPE* in, OUTTYPE* out, GLuint outw, const unsigned char swizzle[4]) { \
+-    GLint s = sizeof(INTYPE); \
+-    GLint a = current_context->unpack.alignment; \
+-    GLuint k; \
+-    if(s >= a) k = unpack_row_length * INCHANNELS; \
+-    else k = (GLuint) (((double)a / s) * ceil((s * INCHANNELS##.0 * unpack_row_length) / a)); \
+-    for(GLuint y = 0; y < height; y++) { \
+-        const INTYPE* inrow = &in[k * y];    \
+-        OUTTYPE* outrow = &out[outw * y * OUTCHANNELS];                                   \
+-        for(GLuint x = 0; x < unpack_row_length; x++) {                                                                                                                  \
+-            GLuint outbase = x * OUTCHANNELS;                         \
+-            GLuint inbase = x * INCHANNELS;\
+-            WRITER \
+-        } \
+-    } \
+-} \
+-
+-CONVERT(GLubyte, GLubyte, 4, 4, {
+-    outrow[outbase + 0] = inrow[inbase + swizzle[0]];
+-    outrow[outbase + 1] = inrow[inbase + swizzle[1]];
+-    outrow[outbase + 2] = inrow[inbase + swizzle[2]];
+-    outrow[outbase + 3] = inrow[inbase + swizzle[3]];
+-})
+-
+-CONVERT(GLubyte, GLubyte, 3, 4, {
+-    outrow[outbase + 0] = inrow[inbase + 0];
+-    outrow[outbase + 1] = inrow[inbase + 1];
+-    outrow[outbase + 2] = inrow[inbase + 2];
+-    outrow[outbase + 3] = UINT8_MAX;
+-})
+-
+ INTERNAL void convert_texture2d(GLenum type, GLenum format, GLuint width, GLuint height, GLvoid const* data, GLenum outtype, GLenum outformat, GLvoid** outdata) {
++    *outdata = NULL;
++    if (!data || width == 0 || height == 0) return;
+     if(!is_type_basic(type) || !is_type_basic(outtype)) {
+         LOGI("conversion between non-basic types %x and %x", type, outtype);
+         return;
+@@ -371,19 +282,6 @@
+     unsigned int color_channels_out = num_color_channels(outformat);
+ 
+     unsigned char swizzle[4] = {0, 1, 2, 3};
+-    bool normalize = true;
+-    bool swizzle_bgra = false;
+-    bool swizzle_abgr = false;
+-    switch (format) {
+-        case GL_RED_INTEGER:
+-        case GL_RG_INTEGER:
+-        case GL_RGB_INTEGER:
+-        case GL_BGR_INTEGER:
+-        case GL_RGBA_INTEGER:
+-        case GL_BGRA_INTEGER:
+-            normalize = false;
+-            break;
+-    }
+     switch(format) {
+         case GL_BGR:
+         case GL_BGR_INTEGER:
+@@ -404,24 +302,89 @@
  
      unpack_state_t *state = &current_context->unpack;
  
 -    *outdata = malloc(width * height * color_channels_in * num_channel_bits(outtype));
+-    GLuint unpack_row_length = current_context->unpack.row_length;
+-    if(unpack_row_length == 0) unpack_row_length = width;
+-    // Vintage Story BGRA uploads
+-    // TODO: Xaero's Minimap handling
+-    // TODO: literally everything else, too...
+-    if(type == GL_UNSIGNED_BYTE && outtype == GL_UNSIGNED_BYTE) {
+-        if(color_channels_in == 4 && color_channels_out == 4)
+-            convert_GLubyte_4_to_GLubyte_4(unpack_row_length, height, data, *outdata, width, swizzle);
+-        else if(color_channels_in == 3 && color_channels_out == 4)
+-            convert_GLubyte_3_to_GLubyte_4(unpack_row_length, height, data, *outdata, width, swizzle);
+-        else goto undefined;
+-    }else goto undefined;
+-    return;
+-
+-    undefined:
+-    free(*outdata);
+-    *outdata = NULL;
 +    // The SSAO noise texture has 3 floating components on desktop,
 +    // but the Android target uses a renderable 4-component format.
 +    if (type == GL_FLOAT && format == GL_RGB &&
-+        outtype == GL_FLOAT && outformat == GL_RGBA && data != NULL) {
++        outtype == GL_FLOAT && outformat == GL_RGBA) {
 +        size_t count = (size_t)width * 4;
-+        if (width == 0 || height == 0 || count > SIZE_MAX / sizeof(float) / height)
++        if (count > SIZE_MAX / sizeof(float) / height)
 +            return;
 +        uint32_t *rgba = malloc(count * height * sizeof(*rgba));
 +        if (!rgba) return;
@@ -78,10 +217,10 @@
 +    }
 +
 +    if (type == GL_SHORT && format == GL_RGBA &&
-+        outtype == GL_HALF_FLOAT && outformat == GL_RGBA && data != NULL) {
++        outtype == GL_HALF_FLOAT && outformat == GL_RGBA) {
 +        size_t row_pixels = state->row_length > 0 ? (size_t)state->row_length : width;
 +        size_t count = (size_t)width * 4;
-+        if (width == 0 || height == 0 || count > SIZE_MAX / sizeof(uint16_t) / height)
++        if (count > SIZE_MAX / sizeof(uint16_t) / height)
 +            return;
 +        uint16_t *half = malloc(count * height * sizeof(*half));
 +        if (!half) return;
@@ -102,11 +241,39 @@
 +        return;
 +    }
 +
-+    *outdata = malloc((size_t)width * height * color_channels_out * num_channel_bits(outtype));
-+    if (!*outdata) return;
-     GLuint unpack_row_length = current_context->unpack.row_length;
-     if(unpack_row_length == 0) unpack_row_length = width;
-     // Vintage Story BGRA uploads
++    // CPU uploads from atlases can point at an interior rectangle of a larger
++    // image. Row length and padding describe the source stride only.
++    if (type == GL_UNSIGNED_BYTE && outtype == GL_UNSIGNED_BYTE &&
++        (color_channels_in == 3 || color_channels_in == 4) && color_channels_out == 4) {
++        size_t row_pixels = state->row_length > 0 ? (size_t)state->row_length : width;
++        size_t alignment = state->alignment > 0 ? (size_t)state->alignment : 4;
++        size_t row_bytes = row_pixels * color_channels_in;
++        size_t stride = (row_bytes + alignment - 1) / alignment * alignment;
++        size_t output_row = (size_t)width * 4;
++        if (output_row > SIZE_MAX / height) return;
++        GLubyte *pixels = malloc(output_row * height);
++        if (!pixels) return;
++        const GLubyte *source = data;
++        for (GLuint y = 0; y < height; y++) {
++            const GLubyte *row = source + ((size_t)y + state->skip_rows) * stride
++                + (size_t)state->skip_pixels * color_channels_in;
++            GLubyte *out = pixels + y * output_row;
++            for (GLuint x = 0; x < width; x++) {
++                out[0] = row[swizzle[0]];
++                out[1] = row[swizzle[1]];
++                out[2] = row[swizzle[2]];
++                out[3] = color_channels_in == 4 ? row[swizzle[3]] : UINT8_MAX;
++                row += color_channels_in;
++                out += 4;
++            }
++        }
++        *outdata = pixels;
++        return;
++    }
++
+     LOGI("undefined conversion between types %x[%i] and %x[%i]", type, color_channels_in, outtype, color_channels_out);
+ }
+ 
 --- a/ltw/src/main/tinywrapper/multidraw.c
 +++ b/ltw/src/main/tinywrapper/multidraw.c
 @@ -17,30 +17,12 @@

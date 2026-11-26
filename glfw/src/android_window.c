@@ -241,18 +241,38 @@ static int translate_android_action_button(int32_t actionButton) {
 
 extern void _glfwUpdateJoystickConnectSate(void);
 
+static bool is_modifier_held(int key, int eventKey, int eventState) {
+    return (key == eventKey ? eventState : surfaceOwner->keys[key]) != GLFW_RELEASE;
+}
+
+static int keyboard_modifiers(int eventKey, int eventState) {
+    int mods = 0;
+    if (is_modifier_held(GLFW_KEY_LEFT_SHIFT, eventKey, eventState) ||
+        is_modifier_held(GLFW_KEY_RIGHT_SHIFT, eventKey, eventState)) mods |= GLFW_MOD_SHIFT;
+    if (is_modifier_held(GLFW_KEY_LEFT_CONTROL, eventKey, eventState) ||
+        is_modifier_held(GLFW_KEY_RIGHT_CONTROL, eventKey, eventState)) mods |= GLFW_MOD_CONTROL;
+    if (is_modifier_held(GLFW_KEY_LEFT_ALT, eventKey, eventState) ||
+        is_modifier_held(GLFW_KEY_RIGHT_ALT, eventKey, eventState)) mods |= GLFW_MOD_ALT;
+    if (is_modifier_held(GLFW_KEY_LEFT_SUPER, eventKey, eventState) ||
+        is_modifier_held(GLFW_KEY_RIGHT_SUPER, eventKey, eventState)) mods |= GLFW_MOD_SUPER;
+    return mods;
+}
+
 static void android_dequeue_event(input_event_t* evp) {
     input_event_t event = *evp;
     if(surfaceOwner == NULL) return;
     switch (event.type) {
         case GLFW_ANDROID_EVENT_TYPE_EMPTY:
             break;
-        case GLFW_ANDROID_EVENT_TYPE_KEYBOARD_KEY:
-            if(event.k.glfw_code != 0) _glfwInputKey(surfaceOwner, event.k.glfw_code, event.k.code, event.k.state, event.k.mods);
-            if(event.k.codepoint != 0) _glfwInputChar(surfaceOwner, event.k.codepoint, event.k.mods, true);
+        case GLFW_ANDROID_EVENT_TYPE_KEYBOARD_KEY: {
+            int mods = event.k.mods | keyboard_modifiers(event.k.glfw_code, event.k.state);
+            if(event.k.glfw_code != 0) _glfwInputKey(surfaceOwner, event.k.glfw_code, event.k.code, event.k.state, mods);
+            if(event.k.codepoint != 0) _glfwInputChar(surfaceOwner, event.k.codepoint, mods, true);
             break;
+        }
         case GLFW_ANDROID_EVENT_TYPE_MOUSE_BUTTONS:
-            _glfwInputMouseClick(surfaceOwner, event.m.button, event.m.state, event.m.mods);
+            _glfwInputMouseClick(surfaceOwner, event.m.button, event.m.state,
+                                 event.m.mods | keyboard_modifiers(0, GLFW_RELEASE));
             break;
         case GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS:
             for(int32_t i = 0; i < event.u.length; i++) {
@@ -1379,7 +1399,7 @@ Java_git_artdeell_dnbootstrap_glfw_GLFW_sendMousePosition0__DD(JNIEnv *env, jcla
 }
 
 JNIEXPORT void JNICALL
-Java_git_artdeell_dnbootstrap_glfw_GLFW_sendMenuCursor(JNIEnv *env, jclass clazz, jdouble x, jdouble y) {
+Java_git_artdeell_dnbootstrap_glfw_GLFW_sendMenuCursor0(JNIEnv *env, jclass clazz, jdouble x, jdouble y) {
     input_event_t event = {
             .type = GLFW_ANDROID_EVENT_TYPE_MENU_CURSOR,
             .cursor.x = x,

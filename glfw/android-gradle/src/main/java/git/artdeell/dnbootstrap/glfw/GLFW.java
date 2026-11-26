@@ -140,9 +140,16 @@ public class GLFW {
         sendKeyEvent(glfwCode, state ? 1 : 0, mods);
     }
 
+    public static void sendMenuCursor(double x, double y) {
+        x = Math.max(0, Math.min(1, x));
+        y = Math.max(0, Math.min(1, y));
+        receiveCursorPos(x, y);
+        sendMenuCursor0(x, y);
+    }
+
     public static native void initialize();
     private static native void sendMousePosition0(double x, double y);
-    public static native void sendMenuCursor(double x, double y);
+    private static native void sendMenuCursor0(double x, double y);
     public static native void sendRelativeMousePos(double dx, double dy);
     public static native void sendKeyEvent(int glfwCode, int state, int mods);
     public static native void sendRawKeyEvent(int androidCode, int state, int mods, char codepoint);

@@ -7,6 +7,7 @@ import java.util.Arrays;
 
 import git.artdeell.dnbootstrap.input.ControlButton;
 import git.artdeell.dnbootstrap.input.LoadableButtonLayout;
+import git.artdeell.dnbootstrap.glfw.KeyCodes;
 
 public class ControlButtonData extends VisibilityConfiguration implements ViewCreator {
     public static final String TYPE = "button";
@@ -38,6 +39,11 @@ public class ControlButtonData extends VisibilityConfiguration implements ViewCr
         controlButtonData.inputConfiguration = new InputConfiguration();
         controlButtonData.inputConfiguration.sticky = true;
         return controlButtonData;
+    }
+
+    public boolean isCrouchToggle() {
+        return showInGame && keyCodes[0] == KeyCodes.GLFW_KEY_LEFT_SHIFT && keyCodes[1] == 0
+                && (inputConfiguration.toggleCrouch || "Красться".equals(label));
     }
 
     @Override

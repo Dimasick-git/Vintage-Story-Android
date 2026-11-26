@@ -115,13 +115,21 @@ public abstract class LayoutEditorDialog extends PropertyDialog {
 
     protected void applyLayoutSettings() {
         LoadableButtonLayout.LayoutParams layoutParams = (LoadableButtonLayout.LayoutParams) targetView.getLayoutParams();
-        layoutParams.width = Integer.parseInt(widthEdit.getText().toString());
-        layoutParams.height = Integer.parseInt(heightEdit.getText().toString());
-        layoutParams.offsetHorizontal = Integer.parseInt(horizOffsetEdit.getText().toString());
-        layoutParams.offsetVertical = Integer.parseInt(vertOffsetEdit.getText().toString());
+        layoutParams.width = readNumber(widthEdit, layoutParams.width, 1, 200);
+        layoutParams.height = readNumber(heightEdit, layoutParams.height, 1, 200);
+        layoutParams.offsetHorizontal = readNumber(horizOffsetEdit, layoutParams.offsetHorizontal, -200, 200);
+        layoutParams.offsetVertical = readNumber(vertOffsetEdit, layoutParams.offsetVertical, -200, 200);
         layoutParams.alignmentHorizontal = getHorizontalAlignment();
         layoutParams.alignmentVertical = getVerticalAlignment();
         targetView.setLayoutParams(layoutParams);
+    }
+
+    private static int readNumber(EditText edit, int fallback, int min, int max) {
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(edit.getText().toString().trim())));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     protected LayoutEditable getEditTarget() {

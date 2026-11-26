@@ -13,8 +13,11 @@ import java.lang.reflect.Type;
 public class ViewCreatorHelper implements JsonDeserializer<ViewCreator>, JsonSerializer<ViewCreator> {
     @Override
     public ViewCreator deserialize(JsonElement json, Type typeOfT, JsonDeserializationContext context) throws JsonParseException {
+        if (!json.isJsonObject()) throw new JsonParseException("A control must be an object");
         JsonObject jsonObject = json.getAsJsonObject();
-        String type = jsonObject.get("type").getAsString();
+        JsonElement typeValue = jsonObject.get("type");
+        if (typeValue == null || !typeValue.isJsonPrimitive()) throw new JsonParseException("Missing control type");
+        String type = typeValue.getAsString();
         switch (type) {
             case ControlButtonData.TYPE: return context.deserialize(json, ControlButtonData.class);
             default: throw new JsonParseException("Unknown ViewCreator type: "+type);

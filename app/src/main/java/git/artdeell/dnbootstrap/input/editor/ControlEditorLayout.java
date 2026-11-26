@@ -9,6 +9,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.util.AttributeSet;
+import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Toast;
@@ -16,29 +17,18 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
-import com.google.gson.Gson;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.io.IOException;
 
 import git.artdeell.dnbootstrap.R;
-import git.artdeell.dnbootstrap.glfw.KeyCodes;
 import git.artdeell.dnbootstrap.input.ControlButton;
-import git.artdeell.dnbootstrap.input.Recreatable;
 import git.artdeell.dnbootstrap.input.LoadableButtonLayout;
 import git.artdeell.dnbootstrap.input.model.ControlButtonData;
 import git.artdeell.dnbootstrap.input.model.LayoutDescription;
-import git.artdeell.dnbootstrap.input.model.ViewCreator;
 
 public class ControlEditorLayout extends LoadableButtonLayout {
     private final GridDrawable background;
     private final GlobalSettingsDialog globalSettings;
     private int gridWidth, gridHeight;
-    protected boolean autoAlign = true;
-    protected float gridPitchDp;
-    protected LayoutEditorHost layoutEditorHost;
     private LayoutEditorDialog editorDialog;
 
     public ControlEditorLayout(@NonNull Context context) {
@@ -54,7 +44,7 @@ public class ControlEditorLayout extends LoadableButtonLayout {
     }
 
     public ControlEditorLayout(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr, int defStyleRes) {
-        super(context, attrs, defStyleAttr, defStyleRes);
+        super(context, attrs, defStyleAttr, defStyleRes, false);
         setBackground(background = new GridDrawable());
         globalSettings = new GlobalSettingsDialog(this);
         setOnClickListener((v)->globalSettings.show(getContext()));
@@ -77,13 +67,12 @@ public class ControlEditorLayout extends LoadableButtonLayout {
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
         background.updateBounds();
-        gridWidth = (r - l) / gridPitch;
-        gridHeight = (b - t) / gridPitch;
+        gridWidth = (r - l - getPaddingLeft() - getPaddingRight()) / gridPitch;
+        gridHeight = (b - t - getPaddingTop() - getPaddingBottom()) / gridPitch;
     }
 
     private static int clampPos(int val, int max) {
-        if(val < 0) return 0;
-        return Math.min(val, max);
+        return Math.max(0, Math.min(val, max));
     }
 
     private void showEditorDialog(View target) {
@@ -96,60 +85,60 @@ public class ControlEditorLayout extends LoadableButtonLayout {
         editorDialog.show(editable);
     }
 
-    @Override
-    public void setGridPitch(float gridPitchDp) {
-        super.setGridPitch(gridPitchDp);
-        this.gridPitchDp = gridPitchDp;
-    }
-
-    private boolean checkLayoutOpenButton(View child) {
-        if(!(child instanceof ControlButton)) return false;
-        ControlButtonData data = ((ControlButton)child).controlButtonData;
-        if(!data.showInMenu || !data.showInGame) return false;
-        for(int i = 0; i < data.keyCodes.length; i++) {
-            if(data.keyCodes[i] == KeyCodes.SPECIAL_KEY_OPEN_EDITOR) return true;
-        }
-        return false;
-    }
-
-    public LayoutDescription save() {
-        int childCount = getChildCount();
-        ArrayList<ViewCreator> children = new ArrayList<>(childCount);
-        boolean hasEditorOpenButton = false;
-        for(int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if(!(child instanceof Recreatable)) continue;
-            if(!hasEditorOpenButton) hasEditorOpenButton = checkLayoutOpenButton(child);
-            children.add(((Recreatable)child).getCreator());
-        }
-        children.trimToSize();
-        if(!hasEditorOpenButton) {
-            Toast.makeText(getContext(), R.string.grid_layout_global_must_have_editor_btn, Toast.LENGTH_LONG).show();
+    public LayoutDescription saveToDisk() {
+        LayoutDescription description = snapshotLayout();
+        try {
+            writeLayout(description);
+            return description;
+        } catch (IOException | RuntimeException error) {
+            Log.e("VintageStory", "Could not save the touch controls", error);
+            Toast.makeText(getContext(), R.string.grid_layout_save_failed, Toast.LENGTH_LONG).show();
             return null;
         }
-        LayoutDescription layoutDescription = new LayoutDescription();
-        layoutDescription.buttonList = children;
-        layoutDescription.gridPitch = gridPitchDp;
-        return layoutDescription;
     }
 
-    public boolean saveAsync() {
-        LayoutDescription layoutDescription = save();
-        if(layoutDescription == null) return false;
-        File layoutPath = new File(getContext().getFilesDir(), "layout.json");
-        new Thread(()->{
-            Gson gson = controlsGson().setPrettyPrinting().create();
-            try(FileOutputStream fileOutputStream = new FileOutputStream(layoutPath)) {
-                fileOutputStream.write(gson.toJson(layoutDescription).getBytes(StandardCharsets.UTF_8));
-            }catch (Exception e) {
-                throw new RuntimeException(e);
+    public void addButton() {
+        ControlButtonData data = ControlButtonData.createDefault();
+        data.label = getResources().getString(R.string.grid_layout_new_button);
+        LayoutParams bounds = data.layoutParams;
+        findFreePosition(bounds);
+        ControlButton button = new ControlButton(getContext(), data);
+        addView(button);
+        showEditorDialog(button);
+    }
+
+    float getGridPitchDp() {
+        return gridPitchDp;
+    }
+
+    boolean isAutoAlign() {
+        return autoAlign;
+    }
+
+    void setAutoAlign(boolean enabled) {
+        autoAlign = enabled;
+    }
+
+    private void findFreePosition(LayoutParams bounds) {
+        for (int y = 8; y + bounds.height <= gridHeight; y += bounds.height + 1) {
+            for (int x = 2; x + bounds.width <= gridWidth; x += bounds.width + 1) {
+                Rect area = new Rect(paddingLeft + x * gridPitch, paddingTop + y * gridPitch,
+                        paddingLeft + (x + bounds.width) * gridPitch, paddingTop + (y + bounds.height) * gridPitch);
+                boolean occupied = false;
+                for (int i = 0; i < getChildCount(); i++) {
+                    View child = getChildAt(i);
+                    if (Rect.intersects(area, new Rect(child.getLeft(), child.getTop(), child.getRight(), child.getBottom()))) {
+                        occupied = true;
+                        break;
+                    }
+                }
+                if (!occupied) {
+                    bounds.offsetHorizontal = x;
+                    bounds.offsetVertical = y;
+                    return;
+                }
             }
-        }).start();
-        return true;
-    }
-
-    public void setEditorHost(LayoutEditorHost layoutEditorHost) {
-        this.layoutEditorHost = layoutEditorHost;
+        }
     }
 
     private class EditModeTouchListener implements View.OnTouchListener {
@@ -183,13 +172,18 @@ public class ControlEditorLayout extends LoadableButtonLayout {
                     view.setTranslationX(0);
                     view.setTranslationY(0);
                 }
+                break;
+                case MotionEvent.ACTION_CANCEL:
+                    view.setTranslationX(0);
+                    view.setTranslationY(0);
+                    break;
             }
             return true;
         }
 
         private void applyViewPosition(View view, LayoutParams layoutParams) {
-            int gridX = (int) (view.getX() / gridPitch);
-            int gridY = (int) (view.getY() / gridPitch);
+            int gridX = clampPos((int) ((view.getX() - paddingLeft) / gridPitch), gridWidth - layoutParams.width);
+            int gridY = clampPos((int) ((view.getY() - paddingTop) / gridPitch), gridHeight - layoutParams.height);
             boolean autoAlign = ControlEditorLayout.this.autoAlign;
             if(layoutParams.alignmentVertical == LayoutParams.ALIGNMENT_CENTER || layoutParams.alignmentHorizontal == LayoutParams.ALIGNMENT_CENTER) {
                 autoAlign = true;

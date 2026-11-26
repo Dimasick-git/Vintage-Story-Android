@@ -154,7 +154,52 @@
       "showInGame": false,
       "showInMenu": true,
       "type": "button"
+    },
+    {
+      "inputConfiguration": {
+        "movesCursor": false,
+        "sticky": true
+      },
+      "keyCodes": [
+        340,
+        0
+      ],
+      "label": "Shift",
+      "layoutParams": {
+        "alignmentHorizontal": 0,
+        "alignmentVertical": 1,
+        "offsetHorizontal": 2,
+        "offsetVertical": 8,
+        "height": 4,
+        "width": 7
+      },
+      "showInGame": true,
+      "showInMenu": true,
+      "type": "button"
+    },
+    {
+      "inputConfiguration": {
+        "movesCursor": false,
+        "sticky": true
+      },
+      "keyCodes": [
+        341,
+        0
+      ],
+      "label": "Ctrl",
+      "layoutParams": {
+        "alignmentHorizontal": 0,
+        "alignmentVertical": 1,
+        "offsetHorizontal": 10,
+        "offsetVertical": 8,
+        "height": 4,
+        "width": 7
+      },
+      "showInGame": true,
+      "showInMenu": true,
+      "type": "button"
     }
   ],
-  "gridPitch": 8.0
+  "gridPitch": 8.0,
+  "revision": 1
 }

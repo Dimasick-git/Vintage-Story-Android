@@ -21,10 +21,11 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static final int NO_POINTER = -1;
     private static final int FORWARD = 1;
     private static final int SPRINT = 16;
+    private static final int SHIFT_MODIFIER = 1;
+    private static final int CTRL_MODIFIER = 2;
     private static final float RUN_MARKER = 1.57f;
     private static final int[] MOVEMENT_KEYS = {
-        KeyCodes.GLFW_KEY_W, KeyCodes.GLFW_KEY_A, KeyCodes.GLFW_KEY_S, KeyCodes.GLFW_KEY_D,
-        KeyCodes.GLFW_KEY_LEFT_CONTROL
+        KeyCodes.GLFW_KEY_W, KeyCodes.GLFW_KEY_A, KeyCodes.GLFW_KEY_S, KeyCodes.GLFW_KEY_D
     };
 
     private final Map<Integer, Press> buttons = new HashMap<>();
@@ -46,6 +47,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private final int lookSlop;
     private float stickX, stickY;
     private int movement;
+    private int modifiers;
     private boolean autoRun;
     private boolean grabbed;
     private int gameScreen = -1;
@@ -183,6 +185,9 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             buttons.put(id, press);
             if (press.toggleCrouch) {
                 setCrouching(!crouching);
+            } else if (press.modifier != 0) {
+                if (press.modifier == SHIFT_MODIFIER) cancelSprint();
+                syncModifiers();
             } else if (!press.releaseAction && !press.selectSecondaryClick) {
                 button.onTouchState(true);
             }
@@ -198,6 +203,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             menuId = id;
             menuStartX = x;
             menuStartY = y;
+            moveMenuCursor(x, y);
             return;
         }
         int slot = hotbarSlot(x, y);
@@ -228,8 +234,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         if (id == stickId) {
             moveStick(x, y);
         } else if (id == menuId) {
-            if (!menuDragging && Math.hypot(x - menuStartX, y - menuStartY) < lookSlop) return;
-            if (!menuDragging) startMenuClick();
+            if (!menuDragging && Math.hypot(x - menuStartX, y - menuStartY) >= lookSlop) startMenuClick();
             moveMenuCursor(x, y);
         } else if (id == cameraId) {
             if (x == cameraX && y == cameraY) return;
@@ -267,12 +272,12 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         Press press = buttons.remove(id);
         if (press != null) {
             press.button.setPressed(false);
-            if (press.toggleCrouch) {
-                return;
+            if (press.modifier != 0) {
+                syncModifiers();
             } else if (press.selectSecondaryClick) {
                 secondaryClick = !secondaryClick;
                 press.button.setSelected(secondaryClick);
-            } else {
+            } else if (!press.toggleCrouch) {
                 press.button.onTouchState(false);
             }
         }
@@ -296,11 +301,12 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         menuScrollRemainder = 0;
         for (Press press : buttons.values()) {
             press.button.setPressed(false);
-            if (!press.toggleCrouch && !press.releaseAction && !press.selectSecondaryClick) {
+            if (press.modifier == 0 && !press.toggleCrouch && !press.releaseAction && !press.selectSecondaryClick) {
                 press.button.onTouchState(false);
             }
         }
         buttons.clear();
+        syncModifiers();
     }
 
     private void stopInteraction() {
@@ -368,7 +374,8 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             button.updateKnownLabel(russianUi);
             var visibility = button.getVisibilityConfiguration();
             boolean visible = grabbed ? visibility.showInGame : visibility.showInMenu;
-            if (gameScreen < 0 || (selector && gameScreen != 2)) visible = false;
+            if (gameScreen < 0 || (selector && gameScreen != 2)
+                    || (gameScreen == 0 && modifierFor(button) != 0)) visible = false;
             child.setVisibility(visible ? VISIBLE : GONE);
         }
     }
@@ -422,12 +429,14 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         if (crouching == active) return;
         crouching = active;
         setTouchCrouch(active);
-        if (active) {
-            autoRun = false;
-            setMovement(stickId == NO_POINTER ? 0 : MotionDirections.keys(stickX, stickY, movement));
-            invalidate();
-        }
+        if (active) cancelSprint();
         for (int i = 0; i < getChildCount(); i++) updateVisibility(getChildAt(i));
+    }
+
+    private void cancelSprint() {
+        autoRun = false;
+        setMovement(stickId == NO_POINTER ? 0 : MotionDirections.keys(stickX, stickY, movement));
+        invalidate();
     }
 
     private void moveStick(float x, float y) {
@@ -436,12 +445,13 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         float norm = (float) Math.max(1, Math.hypot(dx, dy));
         stickX = dx / norm;
         stickY = dy / norm;
-        if (!crouching && -dy >= RUN_MARKER - 0.12f && Math.abs(dx) <= 0.52f) autoRun = true;
+        boolean canSprint = !crouching && (modifiers & SHIFT_MODIFIER) == 0;
+        if (canSprint && -dy >= RUN_MARKER - 0.12f && Math.abs(dx) <= 0.52f) autoRun = true;
         if (dy >= 0.35f) autoRun = false;
         int next = MotionDirections.keys(stickX, stickY, movement);
         if (autoRun) {
             next = FORWARD | SPRINT;
-        } else if (!crouching && (next & FORWARD) != 0 && -dy >= ((movement & SPRINT) != 0 ? 0.68f : 0.84f)
+        } else if (canSprint && (next & FORWARD) != 0 && -dy >= ((movement & SPRINT) != 0 ? 0.68f : 0.84f)
                 && -dy > Math.abs(dx)) {
             next |= SPRINT;
         }
@@ -463,6 +473,20 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             if ((changed & bit) != 0) GLFW.sendKeyEvent(MOVEMENT_KEYS[i], (next & bit) != 0, 0);
         }
         movement = next;
+        syncModifiers();
+    }
+
+    private void syncModifiers() {
+        int next = (movement & SPRINT) != 0 ? CTRL_MODIFIER : 0;
+        for (Press press : buttons.values()) next |= press.modifier;
+        int changed = modifiers ^ next;
+        if ((changed & SHIFT_MODIFIER) != 0) {
+            GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_LEFT_SHIFT, (next & SHIFT_MODIFIER) != 0, 0);
+        }
+        if ((changed & CTRL_MODIFIER) != 0) {
+            GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_LEFT_CONTROL, (next & CTRL_MODIFIER) != 0, 0);
+        }
+        modifiers = next;
     }
 
     private float stickRadius() {
@@ -504,6 +528,14 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
                 button.controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_MOUSE_RIGHT;
     }
 
+    private static int modifierFor(ControlButton button) {
+        if (button.isCrouchToggle() || button.controlButtonData.keyCodes[1] != 0) return 0;
+        int key = button.controlButtonData.keyCodes[0];
+        if (key == KeyCodes.GLFW_KEY_LEFT_SHIFT) return SHIFT_MODIFIER;
+        if (key == KeyCodes.GLFW_KEY_LEFT_CONTROL) return CTRL_MODIFIER;
+        return 0;
+    }
+
     private static native int readGameScreen();
     private static native boolean takeKeyboardRequest();
     private static native int hotbarSlot(float x, float y);
@@ -517,11 +549,13 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         final boolean releaseAction;
         final boolean selectSecondaryClick;
         final boolean toggleCrouch;
+        final int modifier;
 
         Press(ControlButton button) {
             this.button = button;
             this.selectSecondaryClick = isSecondaryClickSelector(button);
             this.toggleCrouch = button.isCrouchToggle();
+            this.modifier = modifierFor(button);
             this.releaseAction = button.controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_OPEN_EDITOR ||
                     button.controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_OPEN_KEYBOARD;
         }

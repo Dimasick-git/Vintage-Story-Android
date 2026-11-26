@@ -61,6 +61,7 @@ Patch("VintagestoryAPI.dll", module =>
     var keyboard = Instruction.Create(OpCodes.Call, MobileNative(editText.DeclaringType, "vsmobile_request_keyboard"));
     Retarget(editText, leftClick, keyboard);
     InsertBefore(editText, leftClick, keyboard);
+    PatchEntityGrowth(module);
 });
 
 Patch("VintagestoryLib.dll", module =>
@@ -110,11 +111,13 @@ Patch("VintagestoryLib.dll", module =>
 
     PatchTransparencyStorage(module);
     PatchLiveGraphics(module);
+    PatchMinimumGraphics(module, start, defaultGuiScale);
 
     PatchTouchUi(module);
     PatchTouchCamera(module);
     PatchTouchCrouch(module);
     PatchLiveLanguage(module);
+    PatchMainMenuContacts(module);
 
     var crashWrapper = Find(module, "Vintagestory.ClientNative.CrashReporter", "Start");
     var catchBlock = crashWrapper.Body.ExceptionHandlers.Single(h => h.HandlerType == ExceptionHandlerType.Catch);
@@ -157,17 +160,127 @@ static void ReturnZero(MethodDefinition method)
     body.Emit(OpCodes.Ret);
 }
 
+static void PatchEntityGrowth(ModuleDefinition module)
+{
+    const string type = "Vintagestory.API.Common.Entities.Entity";
+    var growth = Find(module, type, "<Initialize>b__145_0");
+    var exit = growth.Body.Instructions.Last();
+    if (exit.OpCode != OpCodes.Ret) throw new InvalidDataException("Unexpected growth callback");
+    var factor = growth.Body.Instructions.Single(i => i.Operand is FieldReference { Name: "SizeGrowthFactor" });
+    var lookup = growth.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "GetEntityType" });
+    var saveTemplate = lookup.Next.Next;
+    if (lookup.Next.Operand is not FieldReference { Name: "Client" } || saveTemplate.OpCode != OpCodes.Stloc_1)
+        throw new InvalidDataException("Unexpected entity template lookup");
+    var tree = growth.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "GetTreeAttribute" });
+    var age = growth.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "GetFloat" });
+
+    void SkipWhenMissing(Instruction read, bool hasWorldReceiver = false)
+    {
+        var guard = new List<Instruction> {
+            Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, read),
+            Instruction.Create(OpCodes.Pop)
+        };
+        if (hasWorldReceiver) guard.Add(Instruction.Create(OpCodes.Pop));
+        guard.Add(Instruction.Create(OpCodes.Br, exit));
+        InsertBefore(growth, read, guard.ToArray());
+    }
+
+    // Chunk sync can replace watched attributes with an older snapshot that lacks grow.
+    // Keep the registered base size and treat a missing growth age as zero.
+    SkipWhenMissing(factor);
+    SkipWhenMissing(lookup, hasWorldReceiver: true);
+    SkipWhenMissing(lookup.Next);
+    SkipWhenMissing(saveTemplate);
+    var getAge = tree.Next;
+    InsertBefore(growth, getAge, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, getAge),
+        Instruction.Create(OpCodes.Pop), Instruction.Create(OpCodes.Ldc_R4, 0f),
+        Instruction.Create(OpCodes.Br, age.Next));
+}
+
+static void PatchMainMenuContacts(ModuleDefinition module)
+{
+    var compose = Find(module, "Vintagestory.Client.GuiCompositeMainMenuLeft", "Compose");
+    var label = compose.Body.Instructions.Single(i => i.Operand is "mainmenu-loggedin");
+    var translate = compose.Body.Instructions.SkipWhile(i => i != label).First(i =>
+        IsCall(i, "Vintagestory.API.Config.Lang", "Get"));
+    const string footer = "<br>Telegram: <a href=\"https://t.me/Ryazhenkacfw\">@Ryazhenkacfw</a>"
+        + "<br>Android: Dimasick-git</font>";
+    var addContacts = new MethodDefinition("AddAndroidContacts",
+        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.String);
+    addContacts.Parameters.Add(new ParameterDefinition("accountText", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.String));
+    var lines = new VariableDefinition(new ArrayType(module.TypeSystem.String));
+    addContacts.Body.Variables.Add(lines);
+    addContacts.Body.InitLocals = true;
+    compose.DeclaringType.Methods.Add(addContacts);
+
+    var split = module.ImportReference(typeof(string).GetMethod(nameof(string.Split),
+        [typeof(string), typeof(int), typeof(StringSplitOptions)])!);
+    var concat = module.ImportReference(typeof(string).GetMethod(nameof(string.Concat),
+        [typeof(string), typeof(string), typeof(string), typeof(string)])!);
+    var replace = module.ImportReference(typeof(string).GetMethod(nameof(string.Replace),
+        [typeof(string), typeof(string)])!);
+    var il = addContacts.Body.GetILProcessor();
+    var fallback = Instruction.Create(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldstr, "<br>");
+    il.Emit(OpCodes.Ldc_I4_3);
+    il.Emit(OpCodes.Ldc_I4_0);
+    il.Emit(OpCodes.Callvirt, split);
+    il.Emit(OpCodes.Stloc, lines);
+    il.Emit(OpCodes.Ldloc, lines);
+    il.Emit(OpCodes.Ldlen);
+    il.Emit(OpCodes.Conv_I4);
+    il.Emit(OpCodes.Ldc_I4_3);
+    il.Emit(OpCodes.Blt, fallback);
+    // The first two rows hold the localized account greeting and settings links.
+    il.Emit(OpCodes.Ldloc, lines);
+    il.Emit(OpCodes.Ldc_I4_0);
+    il.Emit(OpCodes.Ldelem_Ref);
+    il.Emit(OpCodes.Ldstr, "<br>");
+    il.Emit(OpCodes.Ldloc, lines);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Ldelem_Ref);
+    il.Emit(OpCodes.Ldstr, footer);
+    il.Emit(OpCodes.Call, concat);
+    il.Emit(OpCodes.Ret);
+    il.Append(fallback);
+    il.Emit(OpCodes.Ldstr, "</font>");
+    il.Emit(OpCodes.Ldstr, footer);
+    il.Emit(OpCodes.Callvirt, replace);
+    il.Emit(OpCodes.Ret);
+
+    InsertBefore(compose, translate.Next, Instruction.Create(OpCodes.Call, addContacts));
+
+    var greeting = Find(module, "GuiScreenMainRight", "Compose");
+    var greetingLabel = greeting.Body.Instructions.Single(i => i.Operand is "mainmenu-greeting");
+    var translateGreeting = greeting.Body.Instructions.SkipWhile(i => i != greetingLabel)
+        .First(i => IsCall(i, "Vintagestory.API.Config.Lang", "Get"));
+    const string telegram = "<a href=\"https://t.me/Ryazhenkacfw\">Telegram @Ryazhenkacfw</a>";
+    var afterGreeting = translateGreeting.Next;
+    foreach (string discordLabel in new[] { "our DISCORD", "в ДИСКОРДЕ", "у нас в ДИСКОРДІ" })
+    {
+        InsertBefore(greeting, afterGreeting,
+            Instruction.Create(OpCodes.Ldstr, $"<a href=\"https://discord.gg/davrjJ3QEe\">{discordLabel}</a>"),
+            Instruction.Create(OpCodes.Ldstr, telegram),
+            Instruction.Create(OpCodes.Callvirt, replace));
+    }
+}
+
 static void PatchTouchUi(ModuleDefinition module)
 {
     var screenType = module.GetType("Vintagestory.Client.ScreenManager");
-    var load = screenType.Methods.Single(m => m.Name == "LoadScreen" && m.Parameters.Count == 1);
+    var currentScreen = screenType.Fields.Single(f => f.Name == "CurrentScreen");
     var setScreen = MobileNative(screenType, "vsmobile_set_screen", module.TypeSystem.Int32);
-    var nativeTypeCheck = module.GetTypes().Single(t => t.Name == "GuiScreenRunningGame");
-    var start = load.Body.Instructions[0];
-    var menus = Instruction.Create(OpCodes.Ldarg_1);
+    var reportScreen = new MethodDefinition("ReportAndroidScreen",
+        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
+    reportScreen.Parameters.Add(new ParameterDefinition("screen", Mono.Cecil.ParameterAttributes.None,
+        currentScreen.FieldType));
+    screenType.Methods.Add(reportScreen);
+    var runningScreen = module.GetTypes().Single(t => t.Name == "GuiScreenRunningGame");
+    var menus = Instruction.Create(OpCodes.Ldarg_0);
     var report = Instruction.Create(OpCodes.Call, setScreen);
     var hook = new List<Instruction> {
-        Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Isinst, nativeTypeCheck),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Isinst, runningScreen),
         Instruction.Create(OpCodes.Brfalse, menus), Instruction.Create(OpCodes.Ldc_I4_1),
         Instruction.Create(OpCodes.Br, report), menus
     };
@@ -176,7 +289,7 @@ static void PatchTouchUi(ModuleDefinition module)
     hook.Add(Instruction.Create(OpCodes.Brfalse, loading));
     foreach (string name in new[] { "GuiScreenLoadingGame", "GuiScreenConnectingToServer", "GuiScreenExitingServer" })
     {
-        hook.Add(Instruction.Create(OpCodes.Ldarg_1));
+        hook.Add(Instruction.Create(OpCodes.Ldarg_0));
         hook.Add(Instruction.Create(OpCodes.Isinst, module.GetTypes().Single(t => t.Name == name)));
         hook.Add(Instruction.Create(OpCodes.Brtrue, loading));
     }
@@ -184,7 +297,18 @@ static void PatchTouchUi(ModuleDefinition module)
     hook.Add(Instruction.Create(OpCodes.Br, report));
     hook.Add(loading);
     hook.Add(report);
-    InsertBefore(load, start, hook.ToArray());
+    hook.Add(Instruction.Create(OpCodes.Ret));
+    var screenIl = reportScreen.Body.GetILProcessor();
+    foreach (var instruction in hook) screenIl.Append(instruction);
+
+    // The title screen uses the cached path, which assigns CurrentScreen directly.
+    foreach (var method in screenType.Methods.Where(m => m.HasBody))
+    foreach (var store in method.Body.Instructions.Where(i => i.OpCode == OpCodes.Stfld
+        && i.Operand == currentScreen).ToArray())
+    {
+        InsertBefore(method, store.Next, Instruction.Create(OpCodes.Ldarg_0),
+            Instruction.Create(OpCodes.Ldfld, currentScreen), Instruction.Create(OpCodes.Call, reportScreen));
+    }
 
     var inventory = module.GetType("Vintagestory.Client.NoObf.GuiDialogInventory");
     var setInventory = MobileNative(inventory, "vsmobile_set_inventory", module.TypeSystem.Int32);
@@ -230,7 +354,7 @@ static void PatchTouchUi(ModuleDefinition module)
         .Fields.Single(f => f.Name == "Bounds"));
     var update = MobileNative(hotbar, "vsmobile_set_hotbar", module.TypeSystem.Double,
         module.TypeSystem.Double, module.TypeSystem.Double, module.TypeSystem.Double);
-    start = render.Body.Instructions[0];
+    var start = render.Body.Instructions[0];
     hook = [Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, grid),
         Instruction.Create(OpCodes.Brfalse, start)];
     foreach (string name in new[] { "get_absX", "get_absY", "get_OuterWidth", "get_OuterHeight" })
@@ -311,6 +435,46 @@ static void PatchLiveGraphics(ModuleDefinition module)
     var rebuild = Find(module, platform, "RebuildFrameBuffers");
     var setup = rebuild.Body.Instructions.Single(i => IsCall(i, platform, "SetupDefaultFrameBuffers")).Previous;
     InsertBefore(rebuild, setup, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, refresh));
+}
+
+static void PatchMinimumGraphics(ModuleDefinition module, MethodDefinition startup, Instruction guiScale)
+{
+    const string settings = "Vintagestory.Client.NoObf.ClientSettings";
+    var preset = module.GetType("Vintagestory.Client.GraphicsPreset");
+    var minimum = preset.Fields.Single(f => f.Name == "Minimum");
+    var select = Find(module, "Vintagestory.Client.NoObf.GuiCompositeSettings", "onPresetChanged");
+    var first = select.Body.Instructions.Single(i => IsCall(i, settings, "set_GraphicsPresetId")).Previous.Previous;
+    var last = select.Body.Instructions.Single(i => IsCall(i, settings, "set_LodBiasFar"));
+    var setters = select.Body.Instructions.SkipWhile(i => i != first).TakeWhile(i => i != last.Next).ToArray();
+    if (first.OpCode != OpCodes.Ldloc_0 || setters.Length == 0 || setters[^1] != last)
+        throw new InvalidDataException("Unexpected graphics preset setters");
+
+    var apply = new MethodDefinition("ApplySettings", Mono.Cecil.MethodAttributes.Assembly
+        | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
+    apply.Parameters.Add(new ParameterDefinition(preset));
+    preset.Methods.Add(apply);
+    InsertBefore(select, first, Instruction.Create(OpCodes.Ldloc_0), Instruction.Create(OpCodes.Call, apply));
+    var oldBody = select.Body.GetILProcessor();
+    var newBody = apply.Body.GetILProcessor();
+    foreach (var instruction in setters)
+    {
+        oldBody.Remove(instruction);
+        if (instruction.OpCode == OpCodes.Ldloc_0) instruction.OpCode = OpCodes.Ldarg_0;
+        newBody.Append(instruction);
+    }
+    newBody.Emit(OpCodes.Ret);
+
+    // Startup is already inside the game's new-settings branch at this point.
+    InsertBefore(startup, guiScale.Next, Instruction.Create(OpCodes.Ldsfld, minimum),
+        Instruction.Create(OpCodes.Call, apply), Instruction.Create(OpCodes.Ldsfld, minimum),
+        Instruction.Create(OpCodes.Ldfld, preset.Fields.Single(f => f.Name == "CloudRenderMode")),
+        Instruction.Create(OpCodes.Call, Find(module, settings, "set_CloudRenderMode")));
+
+    // Keep the preset scale when the desktop code detects a wide first window.
+    var setup = Find(module, "Vintagestory.Client.NoObf.ClientPlatformWindows", "SetupDefaultFrameBuffers");
+    var initialResize = setup.Body.Instructions.Single(i => IsCall(i, settings, "get_IsNewSettingsFile"));
+    initialResize.OpCode = OpCodes.Ldc_I4_0;
+    initialResize.Operand = null;
 }
 
 static void PatchTouchCamera(ModuleDefinition module)

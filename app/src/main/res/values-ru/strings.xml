@@ -1,0 +1,7 @@
+<resources>
+    <string name="grid_layout_global_add_button">Добавить кнопку</string>
+    <string name="grid_layout_editor_hint">Коснись кнопки для настройки или перетащи её. Касание сетки открывает настройки раскладки.</string>
+    <string name="grid_layout_editor_done">Сохранить и выйти</string>
+    <string name="grid_layout_new_button">Новая кнопка</string>
+    <string name="grid_layout_save_failed">Раскладку не удалось сохранить. Изменения остались в редакторе.</string>
+</resources>

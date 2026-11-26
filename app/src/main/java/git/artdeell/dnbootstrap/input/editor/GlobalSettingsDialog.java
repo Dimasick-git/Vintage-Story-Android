@@ -1,9 +1,7 @@
 package git.artdeell.dnbootstrap.input.editor;
 
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
-import android.view.View;
 import android.widget.CheckBox;
 import android.widget.SeekBar;
 import android.widget.TextView;
@@ -11,8 +9,6 @@ import android.widget.TextView;
 import java.util.Locale;
 
 import git.artdeell.dnbootstrap.R;
-import git.artdeell.dnbootstrap.input.ControlButton;
-import git.artdeell.dnbootstrap.input.model.ControlButtonData;
 
 public class GlobalSettingsDialog extends PropertyDialog implements SeekBar.OnSeekBarChangeListener {
     private final ControlEditorLayout parent;
@@ -27,8 +23,8 @@ public class GlobalSettingsDialog extends PropertyDialog implements SeekBar.OnSe
 
     public void show(Context context) {
         createAndShow(context);
-        gridPitchSeek.setProgress((int) (oldGridPitch = parent.gridPitchDp));
-        autoAlignCheck.setChecked(parent.autoAlign);
+        gridPitchSeek.setProgress((int) (oldGridPitch = parent.getGridPitchDp()));
+        autoAlignCheck.setChecked(parent.isAutoAlign());
     }
 
     @Override
@@ -38,34 +34,14 @@ public class GlobalSettingsDialog extends PropertyDialog implements SeekBar.OnSe
         gridPitchLabel = dialog.findViewById(R.id.editor_global_pitch_view);
         gridPitchSeek.setOnSeekBarChangeListener(this);
         dialog.findViewById(R.id.editor_global_add_button).setOnClickListener(v->{
-            parent.addView(new ControlButton(parent.getContext(), ControlButtonData.createDefault()));
             hide();
+            parent.addButton();
         });
-        setupAlertDialogButtons((AlertDialog) dialog);
-    }
-
-    private void setupAlertDialogButtons(AlertDialog alertDialog) {
-        TextView neutralButton = alertDialog.getButton(AlertDialog.BUTTON_NEUTRAL);
-        neutralButton.setText(R.string.grid_layout_global_save);
-        neutralButton.setVisibility(View.VISIBLE);
-        neutralButton.setOnClickListener(v->{
-            if(parent.saveAsync()) hide();
-        });
-
-        if(parent.layoutEditorHost != null) {
-            TextView negativeButton = alertDialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-            negativeButton.setText(R.string.grid_layout_global_exit);
-            negativeButton.setVisibility(View.VISIBLE);
-            negativeButton.setOnClickListener(v->{
-                parent.layoutEditorHost.exitLayoutEditor();
-                hide();
-            });
-        }
     }
 
     @Override
     protected void onExitWithSave() {
-        parent.autoAlign = autoAlignCheck.isChecked();;
+        parent.setAutoAlign(autoAlignCheck.isChecked());
     }
 
     @Override

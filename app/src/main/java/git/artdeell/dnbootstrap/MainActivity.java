@@ -30,6 +30,7 @@ import git.artdeell.dnbootstrap.input.SoftInputCallback;
 import git.artdeell.dnbootstrap.input.TouchCharInput;
 import git.artdeell.dnbootstrap.input.editor.ControlEditorLayout;
 import git.artdeell.dnbootstrap.input.editor.LayoutEditorHost;
+import git.artdeell.dnbootstrap.input.model.LayoutDescription;
 import git.artdeell.dnbootstrap.utils.InsetUtils;
 import git.artdeell.dnbootstrap.utils.DnbUtils;
 
@@ -101,21 +102,28 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
 
     @Override
     public void openLayoutEditor() {
+        if (layoutEditor != null) return;
+        LayoutDescription current = controlLayout.snapshotLayout();
         ViewGroup controlLayoutParent = (ViewGroup) controlLayout.getParent();
         controlLayoutParent.removeView(controlLayout);
         layoutEditor = LayoutInflater.from(this).inflate(R.layout.controls_editor, controlLayoutParent, false);
         ControlEditorLayout editorLayout = layoutEditor.findViewById(R.id.control_layout_editor);
-        editorLayout.setEditorHost(this);
+        editorLayout.load(current);
+        layoutEditor.findViewById(R.id.editor_add_button).setOnClickListener(v -> editorLayout.addButton());
+        layoutEditor.findViewById(R.id.editor_done_button).setOnClickListener(v -> exitLayoutEditor());
         controlLayoutParent.addView(layoutEditor);
     }
 
     @Override
     public void exitLayoutEditor() {
         if(layoutEditor == null) return;
+        ControlEditorLayout editor = layoutEditor.findViewById(R.id.control_layout_editor);
+        LayoutDescription saved = editor.saveToDisk();
+        if (saved == null) return;
         ViewGroup editorParent = (ViewGroup) layoutEditor.getParent();
         editorParent.removeView(layoutEditor);
+        controlLayout.load(saved);
         editorParent.addView(controlLayout);
-        controlLayout.loadAsync();
         layoutEditor = null;
     }
 
@@ -131,6 +139,10 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
+        if (layoutEditor != null) {
+            exitLayoutEditor();
+            return;
+        }
         GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_ESCAPE, 1, 0);
         GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_ESCAPE, 0, 0);
     }

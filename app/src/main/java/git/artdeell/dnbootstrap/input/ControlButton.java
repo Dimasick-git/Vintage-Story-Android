@@ -104,9 +104,7 @@ public class ControlButton extends androidx.appcompat.widget.AppCompatTextView i
     }
 
     boolean isCrouchToggle() {
-        if (!controlButtonData.showInGame || controlButtonData.keyCodes[0] != KeyCodes.GLFW_KEY_LEFT_SHIFT
-                || controlButtonData.keyCodes[1] != 0) return false;
-        return controlButtonData.inputConfiguration.toggleCrouch || "Красться".equals(controlButtonData.label);
+        return controlButtonData.isCrouchToggle();
     }
 
     void updateKnownLabel(boolean russian) {
