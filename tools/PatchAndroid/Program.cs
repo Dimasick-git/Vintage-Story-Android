@@ -114,6 +114,7 @@ Patch("VintagestoryLib.dll", module =>
     PatchMinimumGraphics(module, start, defaultGuiScale);
 
     PatchTouchUi(module);
+    PatchBackgroundSave(module);
     PatchTouchCamera(module);
     PatchTouchCrouch(module);
     PatchLiveLanguage(module);
@@ -135,6 +136,8 @@ PatchShader("assets/survival/shaders/rift.vsh", "out float fogAmount;",
 PatchShader("assets/survival/shaders/rift.vsh", "dist = length(worldPos);",
     "\n#if SHADOWQUALITY > 0\n\tshadowCoordsFar = vec4(0.0);\n#endif\n#if SHADOWQUALITY > 1\n\tshadowCoordsNear = vec4(0.0);\n#endif",
     readStaged: true);
+
+Patch("Mods/VSEssentials.dll", PatchMinimapTouch);
 
 Patch("Lib/OpenTK.Windowing.GraphicsLibraryFramework.dll", module =>
 {
@@ -367,6 +370,174 @@ static void PatchTouchUi(ModuleDefinition module)
     }
     hook.Add(Instruction.Create(OpCodes.Call, update));
     InsertBefore(render, start, hook.ToArray());
+}
+
+static void PatchBackgroundSave(ModuleDefinition module)
+{
+    var server = module.GetType("Vintagestory.Server.ServerMain");
+    var autosave = module.GetType("Vintagestory.Server.ServerSystemAutoSaveGame");
+    var save = autosave.Methods.Single(m => m.Name == "doAutoSave");
+    save.IsAssembly = true;
+    var saveSystem = new FieldDefinition("androidSaveSystem", Mono.Cecil.FieldAttributes.Assembly, autosave);
+    var synchronousSave = new FieldDefinition("androidBackgroundSave", Mono.Cecil.FieldAttributes.Assembly,
+        module.TypeSystem.Boolean);
+    server.Fields.Add(saveSystem);
+    server.Fields.Add(synchronousSave);
+
+    var ctor = autosave.Methods.Single(m => m.IsConstructor);
+    InsertBefore(ctor, ctor.Body.Instructions.Last(),
+        Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Stfld, saveSystem));
+
+    var serverField = autosave.BaseType.Resolve().Fields.Single(f => f.Name == "server");
+    var suspended = server.Methods.Single(m => m.Name == "get_Suspended");
+    var wasSuspended = new VariableDefinition(module.TypeSystem.Boolean);
+    save.Body.Variables.Add(wasSuspended);
+    var pendingChunkSave = save.Body.Instructions.Single(i => i.Operand is FieldReference
+        { Name: "runOffThreadSaveNow" });
+    // The synchronous path takes the normal save lock and can supersede a queued chunk save.
+    InsertBefore(save, pendingChunkSave.Next,
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, serverField),
+        Instruction.Create(OpCodes.Ldfld, synchronousSave), Instruction.Create(OpCodes.Ldc_I4_0),
+        Instruction.Create(OpCodes.Ceq), Instruction.Create(OpCodes.And));
+    var suspendCalls = save.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference target && target.DeclaringType.FullName == server.FullName &&
+        target.Name == "Suspend").ToArray();
+    if (suspendCalls.Length != 3 ||
+        suspendCalls[0].Previous.Previous.OpCode != OpCodes.Ldc_I4_1 ||
+        suspendCalls.Skip(1).Any(i => i.Previous.Previous.OpCode != OpCodes.Ldc_I4_0))
+        throw new InvalidDataException("Unexpected autosave pause and resume calls");
+    // The game's autosave owns the pause lock. Restore the state it had on entry.
+    InsertBefore(save, suspendCalls[0].Previous.Previous.Previous.Previous,
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, serverField),
+        Instruction.Create(OpCodes.Callvirt, suspended), Instruction.Create(OpCodes.Stloc, wasSuspended));
+    foreach (var resume in suspendCalls.Skip(1))
+    {
+        resume.Previous.Previous.OpCode = OpCodes.Ldloc;
+        resume.Previous.Previous.Operand = wasSuspended;
+    }
+
+    var worldSave = Find(module, "Vintagestory.Server.ServerSystemLoadAndSaveGame", "OnWorldBeingSaved");
+    var offThread = worldSave.Body.Instructions.First(i => i.OpCode == OpCodes.Stloc_0);
+    // A paused world has no running chunk worker. Finish this save on the server thread.
+    InsertBefore(worldSave, offThread,
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, serverField),
+        Instruction.Create(OpCodes.Ldfld, synchronousSave), Instruction.Create(OpCodes.Ldc_I4_0),
+        Instruction.Create(OpCodes.Ceq), Instruction.Create(OpCodes.And));
+
+    var takeRequest = MobileNative(server, "vsmobile_take_background_save");
+    takeRequest.ReturnType = module.TypeSystem.Int32;
+    var handle = new MethodDefinition("SaveAndroidBackgroundWorld",
+        Mono.Cecil.MethodAttributes.Assembly, module.TypeSystem.Void);
+    server.Methods.Add(handle);
+    var il = handle.Body.GetILProcessor();
+    var exit = Instruction.Create(OpCodes.Ret);
+    var phase = server.Fields.Single(f => f.Name == "RunPhase");
+    var running = phase.FieldType.Resolve().Fields.Single(f => f.Name == "RunGame");
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, phase);
+    il.Emit(OpCodes.Ldc_I4, Convert.ToInt32(running.Constant));
+    il.Emit(OpCodes.Bne_Un, exit);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, server.Fields.Single(f => f.Name == "readyToAutoSave"));
+    il.Emit(OpCodes.Brfalse, exit);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, saveSystem);
+    il.Emit(OpCodes.Brfalse, exit);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, server.Fields.Single(f => f.Name == "Saving"));
+    il.Emit(OpCodes.Brtrue, exit);
+    var chunkThread = server.Fields.Single(f => f.Name == "chunkThread");
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, chunkThread);
+    il.Emit(OpCodes.Ldfld, chunkThread.FieldType.Resolve().Fields.Single(f => f.Name == "BackupInProgress"));
+    il.Emit(OpCodes.Brtrue, exit);
+    il.Emit(OpCodes.Call, takeRequest);
+    il.Emit(OpCodes.Brfalse, exit);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Stfld, synchronousSave);
+    var tryStart = Instruction.Create(OpCodes.Ldarg_0);
+    il.Append(tryStart);
+    il.Emit(OpCodes.Ldfld, saveSystem);
+    il.Emit(OpCodes.Call, save);
+    il.Emit(OpCodes.Leave, exit);
+    var finallyStart = Instruction.Create(OpCodes.Ldarg_0);
+    il.Append(finallyStart);
+    il.Emit(OpCodes.Ldc_I4_0);
+    il.Emit(OpCodes.Stfld, synchronousSave);
+    il.Emit(OpCodes.Endfinally);
+    il.Append(exit);
+    handle.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+    {
+        TryStart = tryStart, TryEnd = finallyStart, HandlerStart = finallyStart, HandlerEnd = exit
+    });
+
+    var embedded = Find(module, "Vintagestory.Client.ClientProgram", "ServerThreadStart");
+    var process = embedded.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference target && target.DeclaringType.FullName == server.FullName &&
+        target.Name == "Process");
+    // This loop runs even while the Android surface and the local world are paused.
+    InsertBefore(embedded, process, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, handle));
+}
+
+static void PatchMinimapTouch(ModuleDefinition module)
+{
+    const int hud = 1;
+    var dialog = module.GetType("Vintagestory.GameContent.GuiDialogWorldMap");
+    var mode = dialog.Methods.Single(m => m.Name == "get_DialogType");
+    var clear = MobileNative(dialog, "vsmobile_clear_minimap");
+    foreach (string name in new[] { "Open", "OnGuiClosed", "Dispose" })
+    {
+        var method = dialog.Methods.Single(m => m.Name == name);
+        InsertBefore(method, method.Body.Instructions[0], Instruction.Create(OpCodes.Call, clear));
+    }
+
+    var render = dialog.Methods.Single(m => m.Name == "OnRenderGUI");
+    var exit = render.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+    var finalize = dialog.Methods.Single(m => m.Name == "OnFinalizeFrame");
+    var getters = finalize.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>();
+    var getComposer = getters.First(m => m.Name == "get_SingleComposer");
+    var composer = new VariableDefinition(module.ImportReference(getComposer.ReturnType));
+    render.Body.Variables.Add(composer);
+    var getBounds = getters.Single(m => m.Name == "get_Bounds");
+    var boundsType = getBounds.ReturnType.Resolve();
+    var setBounds = MobileNative(dialog, "vsmobile_set_minimap", module.TypeSystem.Double,
+        module.TypeSystem.Double, module.TypeSystem.Double, module.TypeSystem.Double);
+    var report = new List<Instruction> {
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, mode),
+        Instruction.Create(OpCodes.Ldc_I4, hud), Instruction.Create(OpCodes.Bne_Un, exit),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, module.ImportReference(getComposer)),
+        Instruction.Create(OpCodes.Stloc, composer), Instruction.Create(OpCodes.Ldloc, composer),
+        Instruction.Create(OpCodes.Brfalse, exit)
+    };
+    foreach (string name in new[] { "get_absX", "get_absY", "get_OuterWidth", "get_OuterHeight" })
+    {
+        report.Add(Instruction.Create(OpCodes.Ldloc, composer));
+        report.Add(Instruction.Create(OpCodes.Callvirt, module.ImportReference(getBounds)));
+        report.Add(Instruction.Create(OpCodes.Callvirt, module.ImportReference(
+            boundsType.Methods.Single(m => m.Name == name))));
+    }
+    report.Add(Instruction.Create(OpCodes.Call, setBounds));
+    InsertBefore(render, exit, report.ToArray());
+
+    var manager = module.GetType("Vintagestory.GameContent.WorldMapManager");
+    var takeRequest = MobileNative(manager, "vsmobile_take_map_request");
+    takeRequest.ReturnType = module.TypeSystem.Int32;
+    var tick = manager.Methods.Single(m => m.Name == "OnClientTick");
+    var start = tick.Body.Instructions[0];
+    var map = manager.Fields.Single(f => f.Name == "worldMapDlg");
+    var isOpen = manager.Methods.Single(m => m.Name == "get_IsOpened");
+    var openFullMap = manager.Methods.Single(m => m.Name == "OnHotKeyWorldMapDlg");
+    // Run the normal map command on the client tick, outside dialog rendering.
+    InsertBefore(tick, start,
+        Instruction.Create(OpCodes.Call, takeRequest), Instruction.Create(OpCodes.Brfalse, start),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, isOpen),
+        Instruction.Create(OpCodes.Brfalse, start), Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, map), Instruction.Create(OpCodes.Callvirt, mode),
+        Instruction.Create(OpCodes.Ldc_I4, hud), Instruction.Create(OpCodes.Bne_Un, start),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldnull),
+        Instruction.Create(OpCodes.Call, openFullMap), Instruction.Create(OpCodes.Pop));
 }
 
 static void PatchTransparencyStorage(ModuleDefinition module)

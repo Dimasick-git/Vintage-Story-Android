@@ -23,6 +23,7 @@ public final class BundledGameUpdate {
         "VintagestoryLib.dll",
         "Lib/cairo-sharp.dll",
         "Lib/VintageHorizonProfiles.dll",
+        "Mods/VSEssentials.dll",
         "assets/game/shaders/celestialobject.vsh",
         "assets/survival/shaders/rift.vsh",
         "VintageAndroidHost.dll"

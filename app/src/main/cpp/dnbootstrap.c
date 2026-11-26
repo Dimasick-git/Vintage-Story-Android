@@ -25,18 +25,39 @@ static atomic_int aim_target;
 static atomic_uint world_input_tick;
 static atomic_bool touch_crouch;
 static atomic_bool russian_ui;
-static pthread_mutex_t hotbar_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t hud_bounds_lock = PTHREAD_MUTEX_INITIALIZER;
 static double hotbar_bounds[4];
+static double minimap_bounds[4];
+static atomic_bool map_requested;
+static atomic_bool background_save_requested;
+
+JNIEXPORT void vsmobile_clear_minimap(void) {
+    pthread_mutex_lock(&hud_bounds_lock);
+    minimap_bounds[2] = 0;
+    atomic_store(&map_requested, false);
+    pthread_mutex_unlock(&hud_bounds_lock);
+}
 
 JNIEXPORT void vsmobile_set_screen(int screen) {
     atomic_store(&game_screen, screen);
+    atomic_store(&background_save_requested, false);
     atomic_store(&keyboard_requested, false);
     atomic_store(&inventory_visible, false);
     atomic_store(&aim_target, 0);
     atomic_store(&touch_crouch, false);
-    pthread_mutex_lock(&hotbar_lock);
+    pthread_mutex_lock(&hud_bounds_lock);
     hotbar_bounds[2] = 0;
-    pthread_mutex_unlock(&hotbar_lock);
+    pthread_mutex_unlock(&hud_bounds_lock);
+    vsmobile_clear_minimap();
+}
+
+JNIEXPORT void JNICALL
+Java_git_artdeell_dnbootstrap_MainActivity_requestBackgroundSave(JNIEnv *env, jclass type) {
+    if (atomic_load(&game_screen) == 1) atomic_store(&background_save_requested, true);
+}
+
+JNIEXPORT int vsmobile_take_background_save(void) {
+    return atomic_exchange(&background_save_requested, false);
 }
 
 JNIEXPORT void vsmobile_request_keyboard(void) {
@@ -74,12 +95,36 @@ Java_git_artdeell_dnbootstrap_input_ControlLayout_setTouchCrouch(JNIEnv *env, jc
 }
 
 JNIEXPORT void vsmobile_set_hotbar(double x, double y, double width, double height) {
-    pthread_mutex_lock(&hotbar_lock);
+    pthread_mutex_lock(&hud_bounds_lock);
     hotbar_bounds[0] = x;
     hotbar_bounds[1] = y;
     hotbar_bounds[2] = width;
     hotbar_bounds[3] = height;
-    pthread_mutex_unlock(&hotbar_lock);
+    pthread_mutex_unlock(&hud_bounds_lock);
+}
+
+JNIEXPORT void vsmobile_set_minimap(double x, double y, double width, double height) {
+    pthread_mutex_lock(&hud_bounds_lock);
+    minimap_bounds[0] = x;
+    minimap_bounds[1] = y;
+    minimap_bounds[2] = width;
+    minimap_bounds[3] = height;
+    pthread_mutex_unlock(&hud_bounds_lock);
+}
+
+JNIEXPORT int vsmobile_take_map_request(void) {
+    return atomic_exchange(&map_requested, false);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_hitMinimap(JNIEnv *env, jclass type,
+                                                           jfloat x, jfloat y, jboolean open) {
+    pthread_mutex_lock(&hud_bounds_lock);
+    double dx = x - minimap_bounds[0], dy = y - minimap_bounds[1];
+    bool hit = dx >= 0 && dx < minimap_bounds[2] && dy >= 0 && dy < minimap_bounds[3];
+    if (hit && open) atomic_store(&map_requested, true);
+    pthread_mutex_unlock(&hud_bounds_lock);
+    return hit;
 }
 
 JNIEXPORT jint JNICALL
@@ -106,12 +151,12 @@ Java_git_artdeell_dnbootstrap_input_ControlLayout_worldInputTick(JNIEnv *env, jc
 JNIEXPORT jint JNICALL
 Java_git_artdeell_dnbootstrap_input_ControlLayout_hotbarSlot(JNIEnv *env, jclass type, jfloat x, jfloat y) {
     int slot = -1;
-    pthread_mutex_lock(&hotbar_lock);
+    pthread_mutex_lock(&hud_bounds_lock);
     double dx = x - hotbar_bounds[0], dy = y - hotbar_bounds[1];
     if (dx >= 0 && dx < hotbar_bounds[2] && dy >= 0 && dy < hotbar_bounds[3]) {
         slot = (int)(dx * 10 / hotbar_bounds[2]);
     }
-    pthread_mutex_unlock(&hotbar_lock);
+    pthread_mutex_unlock(&hud_bounds_lock);
     return slot;
 }
 

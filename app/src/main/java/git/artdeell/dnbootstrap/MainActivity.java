@@ -101,6 +101,12 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     @Override
+    protected void onPause() {
+        requestBackgroundSave();
+        super.onPause();
+    }
+
+    @Override
     public void openLayoutEditor() {
         if (layoutEditor != null) return;
         LayoutDescription current = controlLayout.snapshotLayout();
@@ -148,5 +154,6 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     public static native int runDotnet(String dotnetRoot, String vsDir, String logPath, String entry);
+    private static native void requestBackgroundSave();
     public static native void updateDisplayProperties(int width, int height, int display_hz);
 }

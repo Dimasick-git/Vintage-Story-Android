@@ -23,6 +23,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static final int SPRINT = 16;
     private static final int SHIFT_MODIFIER = 1;
     private static final int CTRL_MODIFIER = 2;
+    private static final int HOLD_DELAY_MS = 300;
     private static final float RUN_MARKER = 1.57f;
     private static final int[] MOVEMENT_KEYS = {
         KeyCodes.GLFW_KEY_W, KeyCodes.GLFW_KEY_A, KeyCodes.GLFW_KEY_S, KeyCodes.GLFW_KEY_D
@@ -34,6 +35,10 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private int menuId = NO_POINTER;
     private int menuScrollId = NO_POINTER;
     private int stickId = NO_POINTER;
+    private int minimapId = NO_POINTER;
+    private float minimapStartX, minimapStartY;
+    private long minimapDownAt;
+    private boolean minimapTap;
     private float menuStartX, menuStartY, menuScrollY, menuScrollRemainder;
     private boolean menuDragging, menuScrolling;
     private boolean crouching;
@@ -155,6 +160,15 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
                 int id = event.getPointerId(pointer);
+                if (id == minimapId) {
+                    float x = event.getX(pointer), y = event.getY(pointer);
+                    move(id, x, y);
+                    if (minimapTap && SystemClock.uptimeMillis() - minimapDownAt < HOLD_DELAY_MS) {
+                        hitMinimap(x, y, true);
+                    }
+                    minimapId = NO_POINTER;
+                    break;
+                }
                 if (id == menuId && !menuScrolling) {
                     if (!menuDragging) startMenuClick();
                     moveMenuCursor(event.getX(pointer), event.getY(pointer));
@@ -206,6 +220,16 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             moveMenuCursor(x, y);
             return;
         }
+        if (hitMinimap(x, y, false)) {
+            if (minimapId == NO_POINTER) {
+                minimapId = id;
+                minimapStartX = x;
+                minimapStartY = y;
+                minimapDownAt = SystemClock.uptimeMillis();
+                minimapTap = true;
+            }
+            return;
+        }
         int slot = hotbarSlot(x, y);
         if (slot >= 0) {
             int key = slot == 9 ? KeyCodes.GLFW_KEY_0 : KeyCodes.GLFW_KEY_1 + slot;
@@ -226,12 +250,16 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             turning = false;
             cameraX = aimStartX = x;
             cameraY = aimStartY = y;
-            postDelayed(beginHold, 300);
+            postDelayed(beginHold, HOLD_DELAY_MS);
         }
     }
 
     private void move(int id, float x, float y) {
-        if (id == stickId) {
+        if (id == minimapId) {
+            if (Math.hypot(x - minimapStartX, y - minimapStartY) >= lookSlop) {
+                minimapTap = false;
+            }
+        } else if (id == stickId) {
             moveStick(x, y);
         } else if (id == menuId) {
             if (!menuDragging && Math.hypot(x - menuStartX, y - menuStartY) >= lookSlop) startMenuClick();
@@ -294,6 +322,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         stopStick();
         stopInteraction();
         cameraId = NO_POINTER;
+        minimapId = NO_POINTER;
         if (menuDragging) sendClick(false);
         menuId = NO_POINTER;
         menuScrollId = NO_POINTER;
@@ -539,6 +568,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static native int readGameScreen();
     private static native boolean takeKeyboardRequest();
     private static native int hotbarSlot(float x, float y);
+    private static native boolean hitMinimap(float x, float y, boolean open);
     private static native int aimTarget();
     private static native int worldInputTick();
     private static native void setTouchCrouch(boolean active);
