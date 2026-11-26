@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net9.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><AssemblyName>VintageHorizonProfiles</AssemblyName></PropertyGroup>
+  <PropertyGroup Condition="'$(VintageAndroid)' == 'true'">
+    <DefineConstants>$(DefineConstants);VINTAGE_ANDROID</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <SupportedPlatform Include="libnx" />
+    <Reference Include="VintagestoryAPI"><HintPath>$(GameRoot)/VintagestoryAPI.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="VintagestoryLib"><HintPath>$(GameRoot)/VintagestoryLib.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="cairo-sharp"><HintPath>$(GameRoot)/Lib/cairo-sharp.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <ItemGroup><Compile Remove="Tests/**/*.cs" /></ItemGroup>
+</Project>

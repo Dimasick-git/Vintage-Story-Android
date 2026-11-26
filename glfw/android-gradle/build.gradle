@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.library' version '8.11.2'
+}
+
+def usePrebuiltNative = providers.gradleProperty('vsAndroidNativeLibs').isPresent()
+
+android {
+    namespace 'git.artdeell.dnbglfw'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 21
+        externalNativeBuild {
+            cmake {
+                arguments "-DGLFW_BUILD_WAYLAND=OFF", "-DGLFW_BUILD_X11=OFF", "-DGLFW_BUILD_ANDROID=ON",
+                        "-DGLFW_BUILD_EXAMPLES=OFF", "-DGLFW_BUILD_TESTS=OFF", "-DGLFW_INSTALL=OFF", "-DBUILD_SHARED_LIBS=ON"
+                cFlags "-Wno-nullability-completeness"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+
+        release {
+            // Don't set to true or java.awt will be a.a or something similar.
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+
+    }
+
+    ndkVersion "29.0.14206865"
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+
+    if (!usePrebuiltNative) {
+        externalNativeBuild {
+            cmake {
+                path file('../CMakeLists.txt')
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation 'androidx.annotation:annotation-jvm:1.9.1'
+}

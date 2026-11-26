@@ -3,6 +3,9 @@ package git.artdeell.dnbootstrap.input;
 import android.content.Context;
 import android.content.res.AssetManager;
 import android.content.res.TypedArray;
+import android.os.Build;
+import android.view.DisplayCutout;
+import android.view.WindowInsets;
 import android.util.AttributeSet;
 import android.util.TypedValue;
 import android.view.View;
@@ -57,7 +60,7 @@ public class LoadableButtonLayout extends ViewGroup {
     private void loadFromStream(InputStream inputStream) throws Exception {
         Gson gson = controlsGson().create();
         LayoutDescription layoutDescription;
-        try (InputStreamReader inputStreamReader = new InputStreamReader(inputStream)){
+        try (InputStreamReader inputStreamReader = new InputStreamReader(inputStream, java.nio.charset.StandardCharsets.UTF_8)){
             layoutDescription = gson.fromJson(inputStreamReader, LayoutDescription.class);
         }
         post(()->load(layoutDescription));
@@ -180,11 +183,25 @@ public class LoadableButtonLayout extends ViewGroup {
     }
 
     @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+            } else {
+                setPadding(0, 0, 0, 0);
+            }
+        }
+        return insets;
+    }
+
+    @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int w = (r - l);
-        int h = (b - t);
-        paddingLeft = (w % gridPitch) / 2;
-        paddingTop = (h % gridPitch) / 2;
+        int w = Math.max(0, r - l - getPaddingLeft() - getPaddingRight());
+        int h = Math.max(0, b - t - getPaddingTop() - getPaddingBottom());
+        paddingLeft = getPaddingLeft() + (w % gridPitch) / 2;
+        paddingTop = getPaddingTop() + (h % gridPitch) / 2;
         int wScaled = w / gridPitch;
         int hScaled = h / gridPitch;
         invalidate();
@@ -229,11 +246,14 @@ public class LoadableButtonLayout extends ViewGroup {
 
         public LayoutParams(Context c, AttributeSet attrs) {
             super(c, attrs);
-            try(TypedArray typedArray = c.obtainStyledAttributes(attrs, R.styleable.ControlGridLayout_LayoutParams)) {
+            TypedArray typedArray = c.obtainStyledAttributes(attrs, R.styleable.ControlGridLayout_LayoutParams);
+            try {
                 alignmentHorizontal = typedArray.getInt(R.styleable.ControlGridLayout_LayoutParams_alignmentHorizontal, ALIGNMENT_LEFT);
                 alignmentVertical = typedArray.getInt(R.styleable.ControlGridLayout_LayoutParams_alignmentVertical, ALIGNMENT_TOP);
                 offsetHorizontal = typedArray.getInt(R.styleable.ControlGridLayout_LayoutParams_offsetHorizontal, 0);
                 offsetVertical = typedArray.getInt(R.styleable.ControlGridLayout_LayoutParams_offsetVertical, 0);
+            } finally {
+                typedArray.recycle();
             }
         }
     }

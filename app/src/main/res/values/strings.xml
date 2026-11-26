@@ -1,9 +1,9 @@
 <resources>
-    <string name="app_name">dnbootstrap</string>
+    <string name="app_name">Vintage-story</string>
     <string name="error">Error</string>
-    <string name="extract_runtime">Unpacking files. Please do not turn off your device</string>
-    <string name="require_game_copy">Please download a copy of Vintage Story 1.22.3 from the Client Area and then select it in your file manager using the button below.\n\n This application is EXPERIMENTAL and you may find BUGS or it may NOT WORK FOR YOU AT ALL.</string>
-    <string name="select">Select</string>
+    <string name="extract_runtime">Установка игры</string>
+    <string name="require_game_copy">Выбери архив Vintage Story 1.22.3 для Linux (.tar.gz) из личного кабинета Vintage Story.</string>
+    <string name="select">Выбрать архив</string>
     <string name="grid_layout_alignment_left">From left</string>
     <string name="grid_layout_alignment_right">From right</string>
     <string name="grid_layout_alignment_top">From top</string>
@@ -34,5 +34,5 @@
     <string name="manage_data_uninstall_everything">Clear all data (WILL DELETE YOUR SAVES)</string>
     <string name="manage_data_share_log_file">Open data directory</string>
     <string name="manage_data_done">Done!</string>
-    <string name="storageProviderAuthorities">git.artdeell.dnboostrap.gamefiles</string>
+    <string name="storageProviderAuthorities">git.dimasick.vintagestory.mobile.gamefiles</string>
 </resources>

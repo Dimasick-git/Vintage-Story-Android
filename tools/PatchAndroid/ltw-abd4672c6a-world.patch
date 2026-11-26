@@ -1,0 +1,384 @@
+--- a/ltw/src/main/tinywrapper/framebuffer.c
++++ b/ltw/src/main/tinywrapper/framebuffer.c
+@@ -67,33 +67,18 @@
+ void glClearBufferiv( 	GLenum buffer,
+                          GLint drawBuffer,
+                          const GLint * value) {
+-    framebuffer_t *framebuffer = get_framebuffer(GL_DRAW_FRAMEBUFFER);
+-    if(framebuffer && buffer == GL_COLOR) {
+-        GLenum attachment = map_attachment(framebuffer, GL_COLOR_ATTACHMENT0 + drawBuffer);
+-        drawBuffer = attachment - GL_COLOR_ATTACHMENT0;
+-    }
+     es3_functions.glClearBufferiv(buffer, drawBuffer, value);
+ }
+ 
+ void glClearBufferuiv( 	GLenum buffer,
+                           GLint drawBuffer,
+                           const GLuint * value) {
+-    framebuffer_t *framebuffer = get_framebuffer(GL_DRAW_FRAMEBUFFER);
+-    if(framebuffer && buffer == GL_COLOR) {
+-        GLenum attachment = map_attachment(framebuffer, GL_COLOR_ATTACHMENT0 + drawBuffer);
+-        drawBuffer = attachment - GL_COLOR_ATTACHMENT0;
+-    }
+     es3_functions.glClearBufferuiv(buffer, drawBuffer, value);
+ }
+ 
+ void glClearBufferfv( 	GLenum buffer,
+                          GLint drawBuffer,
+                          const GLfloat * value) {
+-    framebuffer_t *framebuffer = get_framebuffer(GL_DRAW_FRAMEBUFFER);
+-    if(framebuffer && buffer == GL_COLOR) {
+-        GLenum attachment = map_attachment(framebuffer, GL_COLOR_ATTACHMENT0 + drawBuffer);
+-        drawBuffer = attachment - GL_COLOR_ATTACHMENT0;
+-    }
+     es3_functions.glClearBufferfv(buffer, drawBuffer, value);
+ }
+ 
+--- a/ltw/src/main/tinywrapper/glformats.c
++++ b/ltw/src/main/tinywrapper/glformats.c
+@@ -7,6 +7,7 @@
+ #include <stdbool.h>
+ #include "egl.h"
+ #include "glformats.h"
++extern uint16_t _mesa_float_to_half_slow(float);
+ #include "libraryinternal.h"
+ #include "GL/gl.h"
+ #include "conversion.h"
+@@ -404,7 +405,61 @@
+ 
+     unpack_state_t *state = &current_context->unpack;
+ 
+-    *outdata = malloc(width * height * color_channels_in * num_channel_bits(outtype));
++    // The SSAO noise texture has 3 floating components on desktop,
++    // but the Android target uses a renderable 4-component format.
++    if (type == GL_FLOAT && format == GL_RGB &&
++        outtype == GL_FLOAT && outformat == GL_RGBA && data != NULL) {
++        size_t count = (size_t)width * 4;
++        if (width == 0 || height == 0 || count > SIZE_MAX / sizeof(float) / height)
++            return;
++        uint32_t *rgba = malloc(count * height * sizeof(*rgba));
++        if (!rgba) return;
++        size_t row_pixels = state->row_length > 0 ? (size_t)state->row_length : width;
++        size_t alignment = state->alignment > 0 ? (size_t)state->alignment : 4;
++        size_t row_stride = (row_pixels * 3 * sizeof(float) + alignment - 1) / alignment * alignment;
++        const uint8_t *bytes = (const uint8_t *)data + state->skip_pixels * 3 * sizeof(float);
++        for (GLuint y = 0; y < height; y++) {
++            const uint8_t *row = bytes + (y + (size_t)state->skip_rows) * row_stride;
++            for (GLuint x = 0; x < width; x++) {
++                uint32_t *pixel = rgba + y * count + x * (size_t)4;
++                memcpy(pixel, row + x * (size_t)3 * sizeof(float), 3 * sizeof(float));
++                if (state->swap_bytes)
++                    for (int channel = 0; channel < 3; channel++)
++                        pixel[channel] = __builtin_bswap32(pixel[channel]);
++                pixel[3] = 0x3f800000u;
++            }
++        }
++        *outdata = rgba;
++        return;
++    }
++
++    if (type == GL_SHORT && format == GL_RGBA &&
++        outtype == GL_HALF_FLOAT && outformat == GL_RGBA && data != NULL) {
++        size_t row_pixels = state->row_length > 0 ? (size_t)state->row_length : width;
++        size_t count = (size_t)width * 4;
++        if (width == 0 || height == 0 || count > SIZE_MAX / sizeof(uint16_t) / height)
++            return;
++        uint16_t *half = malloc(count * height * sizeof(*half));
++        if (!half) return;
++        const uint8_t *bytes = data;
++        for (GLuint y = 0; y < height; y++) {
++            const uint8_t *row = bytes + ((y + (size_t)state->skip_rows) * row_pixels
++                + state->skip_pixels) * 4 * sizeof(int16_t);
++            for (size_t x = 0; x < count; x++) {
++                uint16_t bits;
++                memcpy(&bits, row + x * sizeof(bits), sizeof(bits));
++                if (state->swap_bytes)
++                    bits = __builtin_bswap16(bits);
++                float value = (int16_t)bits / 32767.0f;
++                half[y * count + x] = _mesa_float_to_half_slow(value < -1.0f ? -1.0f : value);
++            }
++        }
++        *outdata = half;
++        return;
++    }
++
++    *outdata = malloc((size_t)width * height * color_channels_out * num_channel_bits(outtype));
++    if (!*outdata) return;
+     GLuint unpack_row_length = current_context->unpack.row_length;
+     if(unpack_row_length == 0) unpack_row_length = width;
+     // Vintage Story BGRA uploads
+--- a/ltw/src/main/tinywrapper/multidraw.c
++++ b/ltw/src/main/tinywrapper/multidraw.c
+@@ -17,30 +17,12 @@
+     }
+ }
+ 
+-void glMultiDrawElements( GLenum mode, GLsizei *count, GLenum type, const void * const *indices, GLsizei primcount )
++void glMultiDrawElements(GLenum mode, GLsizei *count, GLenum type,
++                         const void *const *indices, GLsizei primcount)
+ {
+-    if(!current_context) return;
+-    GLint elementbuffer;
+-    es3_functions.glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &elementbuffer);
+-    es3_functions.glBindBuffer(GL_COPY_WRITE_BUFFER, current_context->multidraw_element_buffer);
+-    GLsizei total = 0, offset = 0, typebytes = type_bytes(type);
++    if (!current_context) return;
+     for (GLsizei i = 0; i < primcount; i++) {
+-        total += count[i];
++        if (count[i] > 0)
++            es3_functions.glDrawElements(mode, count[i], type, indices[i]);
+     }
+-    es3_functions.glBufferData(GL_COPY_WRITE_BUFFER, total*typebytes, NULL, GL_STREAM_DRAW);
+-    for (GLsizei i = 0; i < primcount; i++) {
+-        GLsizei icount = count[i];
+-        if(icount == 0) continue;
+-        icount *= typebytes;
+-        if(elementbuffer != 0) {
+-            es3_functions.glCopyBufferSubData(GL_ELEMENT_ARRAY_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr)indices[i], offset, icount);
+-        }else {
+-            es3_functions.glBufferSubData(GL_COPY_WRITE_BUFFER, offset, icount, indices[i]);
+-        }
+-        offset += icount;
+-    }
+-    es3_functions.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, current_context->multidraw_element_buffer);
+-    es3_functions.glDrawElements(mode, total, type, 0);
+-    if(elementbuffer != 0) es3_functions.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, elementbuffer);
+-
+-}
+\ No newline at end of file
++}
+--- a/ltw/src/main/tinywrapper/shader_wrapper.c
++++ b/ltw/src/main/tinywrapper/shader_wrapper.c
+@@ -182,13 +182,20 @@
+     char dst_string[256] = { 0 };
+     snprintf(src_string, sizeof(src_string), "/* LTW INSERT LOCATION %s LTW */", name);
+     snprintf(dst_string, sizeof(dst_string), "layout(location = %u) ", pos);
++    char *marker = strstr(source, src_string);
++    if (marker == NULL) return;
++    char *fallback = marker + strlen(src_string);
++    if (strncmp(fallback, "layout(location=", 16) == 0) {
++        char *end = strchr(fallback, ')');
++        if (end) memset(fallback, ' ', (size_t)(end - fallback + 1));
++    }
+     gl4es_inplace_replace_simple(source, size, src_string, dst_string);
+ }
+ 
+ static GLuint patch_fragdata_loc(program_info_t* program_info) {
+     if(program_info->frag_shader == 0) return 0;
+     shader_info_t *shader = unordered_map_get(current_context->shader_map, (void*)program_info->frag_shader);
+-    if(shader == NULL) {
++    if(shader == NULL || shader->source == NULL) {
+         printf("LTWShdrWp: failed to patch frag data location due to missing shader info\n");
+         return 0;
+     }
+@@ -217,7 +224,6 @@
+     }
+     es3_functions.glShaderSource(patched_shader, 1, &const_source, NULL);
+     es3_functions.glCompileShader(patched_shader);
+-    free(new_source);
+     GLint compileStatus;
+     es3_functions.glGetShaderiv(patched_shader, GL_COMPILE_STATUS, &compileStatus);
+     if(compileStatus != GL_TRUE) {
+@@ -227,8 +233,10 @@
+         es3_functions.glGetShaderInfoLog(patched_shader, logSize, NULL, log);
+         es3_functions.glDeleteShader(patched_shader);
+         printf("LTWShdrWp: failed to compile patched fragment shader, using default. Log:\n\n%s\n\nShader content:\n\n%s\n\n", log, const_source);
++        free(new_source);
+         return 0;
+     }
++    free(new_source);
+     return patched_shader;
+ }
+ 
+@@ -247,6 +255,13 @@
+     }
+     es3_functions.glLinkProgram(program);
+     if(patched_frag_shader != 0) es3_functions.glDeleteShader(patched_frag_shader);
++    GLint linked = GL_FALSE;
++    es3_functions.glGetProgramiv(program, GL_LINK_STATUS, &linked);
++    if (linked == GL_FALSE && program_info->frag_shader != 0) {
++        char log[4096] = {0};
++        es3_functions.glGetShaderInfoLog(program_info->frag_shader, sizeof(log), NULL, log);
++        printf("Vintage Android fragment shader log: %s\n", log);
++    }
+     uval_list_apply(&program_info->uval_list, program);
+     return;
+ }
+@@ -329,12 +344,14 @@
+     }
+ 
+     size_t target_length = 0;
+-#define SRC_LEN(x) length != NULL ? length[x] : strlen(string[x])
++#define SRC_LEN(x) ((length != NULL && length[x] >= 0) ? (size_t)length[x] : strlen(string[x]))
+     for(GLsizei i = 0; i < count; i++) target_length += SRC_LEN(i);
+     GLchar* target_string = malloc((target_length + 1) * sizeof(GLchar));
+     size_t offset = 0;
+     for(GLsizei i = 0; i < count; i++) {
+-        memcpy(&target_string[offset], string[i], SRC_LEN(i));
++        size_t part_length = SRC_LEN(i);
++        memcpy(&target_string[offset], string[i], part_length);
++        offset += part_length;
+     }
+     target_string[target_length] = 0;
+ 
+@@ -346,6 +363,7 @@
+     //printf("\n\n\nShader Result\n%s\n\n\n", new_source);
+     if(shader_info->source != NULL) free((void*)shader_info->source);
+     shader_info->source = new_source;
+-    es3_functions.glShaderSource(shader, 1, &shader_info->source, 0);
++    const GLchar *driver_source = new_source ? new_source : target_string;
++    es3_functions.glShaderSource(shader, 1, &driver_source, NULL);
+     free(target_string);
+ }
+--- a/ltw/src/main/tinywrapper/unpack.c
++++ b/ltw/src/main/tinywrapper/unpack.c
+@@ -21,7 +21,7 @@
+ INTERNAL void apply_unpack_state_to_hw(unpack_state_t *state) {
+ #define SET_HW_PARAM(NAME, ENUM) \
+     if(state->NAME != current_context->hwunpack.NAME) { \
+-        es3_functions.glPixelStorei(GL_UNPACK_ALIGNMENT, state->NAME); \
++        es3_functions.glPixelStorei(ENUM, state->NAME); \
+         current_context->hwunpack.NAME = state->NAME;                  \
+     }
+     SET_HW_PARAM(row_length, GL_UNPACK_ROW_LENGTH)
+@@ -254,7 +254,7 @@
+         case GL_UNPACK_SKIP_IMAGES:
+             current_context->unpack.skip_images = (GLint) param;
+             break;
+-        case GL_PACK_ALIGNMENT:
++        case GL_UNPACK_ALIGNMENT:
+             current_context->unpack.alignment = (GLint) param;
+         default:
+             es3_functions.glPixelStorei(pname, (GLint) param);
+@@ -285,7 +285,7 @@
+         case GL_UNPACK_SKIP_IMAGES:
+             current_context->unpack.skip_images = (GLint) param;
+             break;
+-        case GL_PACK_ALIGNMENT:
++        case GL_UNPACK_ALIGNMENT:
+             current_context->unpack.alignment = (GLint) param;
+         default:
+             es3_functions.glPixelStorei(pname, (GLint) param);
+--- a/ltw/src/main/tinywrapper/glsl_optimizer/src/code/GlslConvert.cpp
++++ b/ltw/src/main/tinywrapper/glsl_optimizer/src/code/GlslConvert.cpp
+@@ -228,8 +228,17 @@
+ 						}
+ 					}
+ 
+-					// Do optimization post-link
+-                    apply_optimizations(ir, linked, &compileOptions);
++					// Preserve user varyings when compiling the vertex stage separately.
++					// Avoid keeping unused fragment inputs, outputs, or built-in variables.
++					if (shader->Stage == MESA_SHADER_VERTEX) {
++						foreach_in_list(ir_instruction, node, ir) {
++							ir_variable* variable = node->as_variable();
++							if (variable && variable->data.mode == ir_var_shader_out &&
++								strncmp(variable->name, "gl_", 3) != 0)
++								variable->data.always_active_io = true;
++						}
++					}
++					apply_optimizations(ir, linked, &compileOptions);
+ 
+ 
+ 					validate_ir_tree(ir);
+--- a/ltw/src/main/tinywrapper/glsl_optimizer/src/code/ir_print_glsl_visitor.cpp
++++ b/ltw/src/main/tinywrapper/glsl_optimizer/src/code/ir_print_glsl_visitor.cpp
+@@ -363,6 +363,18 @@
+ 
+ 	global_print_tracker global;
+     global.enable_nan_check = shader_nan_check;
++    const bool fragment = state->es_shader && state->language_version >= 300 &&
++        state->stage == MESA_SHADER_FRAGMENT;
++    if (fragment) {
++        foreach_in_list(ir_instruction, inst, instructions) {
++            auto* var = inst->as_variable();
++            if (!var || var->data.mode != ir_var_shader_out || !var->data.explicit_location)
++                continue;
++            int slot = var->data.location - FRAG_RESULT_DATA0;
++            if (slot >= 0 && slot < 32)
++                global.frag_output_locations |= 1u << slot;
++        }
++    }
+ 	int uses_texlod_impl = 0;
+ 	int uses_texlodproj_impl = 0;
+ 	loop_state* ls = analyze_loop_variables(instructions);
+@@ -394,6 +406,24 @@
+ 		delete ls;
+ 	}
+ 
++    if (fragment) {
++        res.append("\nvoid main() {\n    _ltw_fragment_main();\n");
++        IR_TO_GLSL visitor(res, &global, state);
++        foreach_in_list(ir_instruction, inst, instructions) {
++            auto* var = inst->as_variable();
++            if (!var || var->data.mode != ir_var_shader_out || strncmp(var->name, "gl_", 3) == 0)
++                continue;
++            unsigned count = var->type->is_array() ? var->type->length : 1;
++            const char* name = visitor.unique_name(var);
++            for (unsigned i = 0; i < count; i++) {
++                if (var->type->is_array())
++                    res.append("    _ltw_out_%s[%u] = %s[%u];\n", name, i, name, i);
++                else
++                    res.append("    _ltw_out_%s = %s;\n", name, name);
++            }
++        }
++        res.append("}\n");
++    }
+ 	print_texlod_workarounds(uses_texlod_impl, uses_texlodproj_impl, res);
+     res.append("\n\n");
+ 
+@@ -562,6 +592,31 @@
+ 		visit_uniform_block( ir );
+ 		return;
+ 	}
++    if (state->es_shader && state->language_version >= 300 &&
++        state->stage == MESA_SHADER_FRAGMENT && ir->data.mode == ir_var_shader_out &&
++        strncmp(ir->name, "gl_", 3) != 0) {
++        const char* name = unique_name(ir);
++        unsigned count = ir->type->is_array() ? ir->type->length : 1;
++        if (ir->data.explicit_location) {
++            generated_source.append("layout(location=%d) ", ir->data.location - FRAG_RESULT_DATA0);
++        } else {
++            unsigned slot = 0;
++            while (slot < 31 && (global->frag_output_locations & (1u << slot)))
++                ++slot;
++            for (unsigned i = 0; i < count && slot + i < 32; i++)
++                global->frag_output_locations |= 1u << (slot + i);
++            generated_source.append("/* LTW INSERT LOCATION %s LTW */layout(location=%u) ", name, slot);
++        }
++        generated_source.append("out ");
++        print_type(generated_source, ir->type, false);
++        generated_source.append(" _ltw_out_%s", name);
++        print_type_post(generated_source, ir->type, false);
++        generated_source.append(";\n");
++        print_type(generated_source, ir->type, false);
++        generated_source.append(" %s", name);
++        print_type_post(generated_source, ir->type, false);
++        return;
++    }
+ 	char binding[32] = { 0 };
+ 	if (ir->data.binding)
+ 		snprintf(binding, sizeof(binding), "binding=%i ", ir->data.binding);
+@@ -749,7 +804,11 @@
+ 	_mesa_symbol_table_push_scope(symbols);
+ 
+ 	print_type(generated_source, ir->return_type, true);
+-	generated_source.append(" %s(", ir->function_name());
++    const char* function = ir->function_name();
++    if (state->es_shader && state->language_version >= 300 &&
++        state->stage == MESA_SHADER_FRAGMENT && strcmp(function, "main") == 0)
++        function = "_ltw_fragment_main";
++    generated_source.append(" %s(", function);
+ 
+ 	if (!ir->parameters.is_empty())
+ 	{
+--- a/ltw/src/main/tinywrapper/glsl_optimizer/src/code/ir_print_glsl_visitor.h
++++ b/ltw/src/main/tinywrapper/glsl_optimizer/src/code/ir_print_glsl_visitor.h
+@@ -49,6 +49,7 @@
+ 		void* mem_ctx;
+ 		bool	main_function_done;
+         bool enable_nan_check;
++        unsigned frag_output_locations = 0;
+ 	};
+ 
+ public:

@@ -31,7 +31,9 @@
     <style name="ControlButton">
         <item name="android:gravity">center</item>
         <item name="android:textAlignment">center</item>
-        <item name="android:background">#3f000000</item>
+        <item name="android:textColor">#FFF3E5C9</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:background">@drawable/touch_control</item>
         <item name="android:width">64dp</item>
         <item name="android:height">64dp</item>
     </style>

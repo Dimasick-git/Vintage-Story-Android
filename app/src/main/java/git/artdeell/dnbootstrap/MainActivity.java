@@ -4,6 +4,8 @@ import static android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.system.Os;
 import android.content.Context;
 import android.graphics.Point;
 import android.graphics.Rect;
@@ -51,7 +53,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         SurfaceView surfaceView = findViewById(R.id.surface_view);
         touchCharInput = findViewById(R.id.touch_char_input);
         controlLayout = findViewById(R.id.control_layout);
-        InsetUtils.setInsetsMode(this, true, false);
+        InsetUtils.setInsetsMode(this, true, true);
         surfaceView.getHolder().addCallback(new NativeSurfaceListener());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerOnBackInvoked();
@@ -64,8 +66,8 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     private void updateDisplayProps() {
-        Display display = getDisplay();
-        assert display != null;
+        Display display = Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+        if (display == null) return;
         Point size = new Point();
         if(Build.VERSION.SDK_INT >= 30) {
             WindowManager wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
@@ -75,6 +77,16 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
             display.getRealSize(size);
         }
         updateDisplayProperties(size.x, size.y, (int) display.getRefreshRate());
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memory);
+        try {
+            Os.setenv("VSMOBILE_WIDTH", Integer.toString(size.x), true);
+            Os.setenv("VSMOBILE_HEIGHT", Integer.toString(size.y), true);
+            Os.setenv("VSMOBILE_MEMORY", Long.toString(memory.totalMem), true);
+        } catch (android.system.ErrnoException error) {
+            android.util.Log.w("VintageStory", "Couldn't set display and memory data", error);
+        }
     }
 
     @Override
@@ -123,6 +135,6 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_ESCAPE, 0, 0);
     }
 
-    public static native void runDotnet(String dotnetRoot, String vsDir);
+    public static native int runDotnet(String dotnetRoot, String vsDir, String logPath, String entry);
     public static native void updateDisplayProperties(int width, int height, int display_hz);
 }

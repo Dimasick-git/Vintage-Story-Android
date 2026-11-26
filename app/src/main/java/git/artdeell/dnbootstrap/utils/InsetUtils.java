@@ -19,7 +19,9 @@ public class InsetUtils {
     private static void setCutoutMode(Window window, boolean ignoreNotch) {
         WindowManager.LayoutParams layoutParams = window.getAttributes();
         if (ignoreNotch) {
-            layoutParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            layoutParams.layoutInDisplayCutoutMode = SDK_INT >= Build.VERSION_CODES.R
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         } else {
             layoutParams.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER;
         }
@@ -87,7 +89,7 @@ public class InsetUtils {
                 insetView.setPadding(0, 0, 0, 0);
                 v.setBackground(null);
             }
-            return WindowInsets.CONSUMED;
+            return windowInsets;
         });
         insetView.requestApplyInsets();
     }

@@ -4,6 +4,9 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
+
+import java.io.IOException;
+import java.util.Arrays;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -15,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import git.artdeell.dnbootstrap.assets.AppDirs;
 import git.artdeell.dnbootstrap.assets.AssetsExtractor;
+import git.artdeell.dnbootstrap.assets.BundledGameUpdate;
 import git.artdeell.dnbootstrap.io.IOUtil;
 
 public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtractor.ProgressCallback {
@@ -27,7 +31,7 @@ public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtr
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         AppDirs appDirs = new AppDirs(getFilesDir());
-        if(appDirs.isFullyInstalled()) {
+        if (appDirs.isFullyInstalled() && !hasPendingGameUpdate(appDirs)) {
             exit();
             return;
         }
@@ -37,25 +41,43 @@ public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtr
         assetsMessage = findViewById(R.id.assets_message);
         if(extractorTask != null) {
             connectExtractionTask();
-        }else if(appDirs.isGameInstalled()) {
-            componentsOnlyExtract();
-        }else {
+        } else if (appDirs.isGameInstalled()) {
+            startExtraction(null, false);
+        } else if (hasEmbeddedGame()) {
+            startExtraction(null, true);
+        } else {
             selectGameLauncher = registerForActivityResult(new ActivityResultContracts.GetContent(), this::fullExtract);
-            selectButton.setOnClickListener((v)-> selectGameLauncher.launch("application/gzip"));
+            selectButton.setOnClickListener((v)-> selectGameLauncher.launch("*/*"));
         }
     }
 
     private void fullExtract(Uri gameUri) {
-        long gameSize = IOUtil.getFileSize(getContentResolver(), gameUri);
-        extractorTask = new AssetsExtractor(getApplicationContext(), gameUri, gameSize);
-        connectExtractionTask();
-        new Thread(extractorTask).start();
+        if (gameUri == null) return;
+        startExtraction(gameUri, false);
     }
 
-    private void componentsOnlyExtract() {
-        extractorTask = new AssetsExtractor(getApplicationContext(), null, 0);
+    private boolean hasPendingGameUpdate(AppDirs dirs) {
+        try {
+            return BundledGameUpdate.pendingRevision(getAssets(), dirs) != null;
+        } catch (IOException error) {
+            return true;
+        }
+    }
+
+    private boolean hasEmbeddedGame() {
+        try {
+            String[] entries = getAssets().list("");
+            return entries != null && Arrays.asList(entries).contains(AssetsExtractor.EMBEDDED_ARCHIVE);
+        } catch (IOException failed) {
+            return false;
+        }
+    }
+
+    private void startExtraction(Uri gameUri, boolean embedded) {
+        long size = gameUri == null ? -1 : IOUtil.getFileSize(getContentResolver(), gameUri);
+        extractorTask = new AssetsExtractor(getApplicationContext(), gameUri, size, embedded);
         connectExtractionTask();
-        new Thread(extractorTask).start();
+        new Thread(extractorTask, "Vintage Story installation").start();
     }
 
     private void connectExtractionTask() {
@@ -77,10 +99,24 @@ public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtr
     }
 
     @Override
+    public void onExtractionFailed(Exception error) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            extractorTask = null;
+            assetsMessage.setText("Не удалось установить игру: " + error.getMessage());
+            extractionProgress.setVisibility(View.GONE);
+            selectButton.setVisibility(View.VISIBLE);
+            selectButton.setOnClickListener(v -> recreate());
+        });
+    }
+
+    @Override
     public void onProgressChanged() {
         runOnUiThread(()->{
-            extractionProgress.setProgress((int) (extractorTask.getProgress() * extractionProgress.getMax()));
-            if(extractorTask.progressComplete()) exit();
+            AssetsExtractor current = extractorTask;
+            if (current == null || isFinishing() || isDestroyed()) return;
+            extractionProgress.setProgress((int) (current.getProgress() * extractionProgress.getMax()));
+            if (current.progressComplete()) exit();
         });
     }
 }

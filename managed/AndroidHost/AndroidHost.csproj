@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>VintageAndroidHost</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="VintagestoryAPI" HintPath="$(NxGameDir)/VintagestoryAPI.dll" Private="false" />
+    <Reference Include="OpenTK.Windowing.Desktop" HintPath="$(NxGameDir)/Lib/OpenTK.Windowing.Desktop.dll" Private="false" />
+    <Reference Include="OpenTK.Mathematics" HintPath="$(NxGameDir)/Lib/OpenTK.Mathematics.dll" Private="false" />
+    <Reference Include="OpenTK.Audio.OpenAL" HintPath="$(NxGameDir)/Lib/OpenTK.Audio.OpenAL.dll" Private="false" />
+  </ItemGroup>
+</Project>

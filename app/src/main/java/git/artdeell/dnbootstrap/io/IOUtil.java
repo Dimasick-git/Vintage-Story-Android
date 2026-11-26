@@ -32,11 +32,19 @@ public class IOUtil {
 
     public static void extractTarGzFile(InputStream inputStream, File targetDir) throws IOException {
         byte[] buffer = new byte[65535];
+        String targetPath = targetDir.getCanonicalPath();
         try(GZIPInputStream gzipInputStream = new GZIPInputStream(inputStream);
             TarArchiveInputStream tarStream = new TarArchiveInputStream(gzipInputStream)) {
             TarArchiveEntry entry;
             while((entry = tarStream.getNextEntry()) != null) {
-                File destination = new File(targetDir, entry.getName());
+                File destination = new File(targetDir, entry.getName()).getCanonicalFile();
+                if (!destination.getPath().equals(targetPath)
+                        && !destination.getPath().startsWith(targetPath + File.separator)) {
+                    throw new IOException("Некорректный путь в архиве.");
+                }
+                if (!entry.isDirectory() && !entry.isFile()) {
+                    throw new IOException("Неподдерживаемый тип файла в архиве.");
+                }
                 if(entry.isDirectory()) tryMkdirs(destination);
                 else {
                     tryMkdirs(Objects.requireNonNull(destination.getParentFile()));

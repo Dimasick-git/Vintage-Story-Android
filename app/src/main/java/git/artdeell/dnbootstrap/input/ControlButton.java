@@ -45,13 +45,16 @@ public class ControlButton extends androidx.appcompat.widget.AppCompatTextView i
         controlButtonData = new ControlButtonData();
         controlButtonData.inputConfiguration = new InputConfiguration();
         if(defStyleAttr == 0) defStyleAttr = R.attr.controlButtonStyle;
-        try(TypedArray attrArray = context.obtainStyledAttributes(attrs, R.styleable.ControlButton, defStyleAttr, R.style.ControlButton)) {
+        TypedArray attrArray = context.obtainStyledAttributes(attrs, R.styleable.ControlButton, defStyleAttr, R.style.ControlButton);
+        try {
             controlButtonData.keyCodes = new int[2];
             controlButtonData.keyCodes[0] = attrArray.getInteger(R.styleable.ControlButton_button_keycode, 0);
             controlButtonData.keyCodes[1] = attrArray.getInteger(R.styleable.ControlButton_button_keycode2, 0);
             controlButtonData.inputConfiguration.sticky  = attrArray.getBoolean(R.styleable.ControlButton_sticky, true);
             controlButtonData.inputConfiguration.movesCursor = attrArray.getBoolean(R.styleable.ControlButton_cursorPassThru, false);
             controlButtonData.label = getText().toString();
+        } finally {
+            attrArray.recycle();
         }
     }
 
@@ -98,6 +101,25 @@ public class ControlButton extends androidx.appcompat.widget.AppCompatTextView i
         for(int keyCode : controlButtonData.keyCodes) {
             executeKeyEvent(keyCode, state);
         }
+    }
+
+    boolean isCrouchToggle() {
+        if (!controlButtonData.showInGame || controlButtonData.keyCodes[0] != KeyCodes.GLFW_KEY_LEFT_SHIFT
+                || controlButtonData.keyCodes[1] != 0) return false;
+        return controlButtonData.inputConfiguration.toggleCrouch || "Красться".equals(controlButtonData.label);
+    }
+
+    void updateKnownLabel(boolean russian) {
+        String label = controlButtonData.label;
+        switch (label) {
+            case "Чат": label = russian ? "Чат" : "Chat"; break;
+            case "Рюкзак": label = russian ? "Рюкзак" : "Pack"; break;
+            case "Прыжок": label = russian ? "Прыжок" : "Jump"; break;
+            case "Красться":
+            case "Присед": label = russian ? "Присед" : "Sneak"; break;
+            case "Разделить": label = russian ? "Разделить" : "Split"; break;
+        }
+        if (!label.contentEquals(getText())) setText(label);
     }
 
     @Override

@@ -11,19 +11,117 @@
 #include <string.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include "libnethost.h"
 #include <android/looper.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, __FILE_NAME__, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, __FILE_NAME__, __VA_ARGS__)
 
+static atomic_int game_screen = -1;
+static atomic_bool keyboard_requested;
+static atomic_bool inventory_visible;
+static atomic_int aim_target;
+static atomic_uint world_input_tick;
+static atomic_bool touch_crouch;
+static atomic_bool russian_ui;
+static pthread_mutex_t hotbar_lock = PTHREAD_MUTEX_INITIALIZER;
+static double hotbar_bounds[4];
+
+JNIEXPORT void vsmobile_set_screen(int screen) {
+    atomic_store(&game_screen, screen);
+    atomic_store(&keyboard_requested, false);
+    atomic_store(&inventory_visible, false);
+    atomic_store(&aim_target, 0);
+    atomic_store(&touch_crouch, false);
+    pthread_mutex_lock(&hotbar_lock);
+    hotbar_bounds[2] = 0;
+    pthread_mutex_unlock(&hotbar_lock);
+}
+
+JNIEXPORT void vsmobile_request_keyboard(void) {
+    atomic_store(&keyboard_requested, true);
+}
+
+JNIEXPORT void vsmobile_set_inventory(int visible) {
+    atomic_store(&inventory_visible, visible != 0);
+}
+
+JNIEXPORT void vsmobile_set_aim_target(int target) {
+    atomic_store(&aim_target, target);
+}
+
+JNIEXPORT void vsmobile_world_input_processed(void) {
+    atomic_fetch_add(&world_input_tick, 1);
+}
+
+JNIEXPORT int vsmobile_get_touch_crouch(void) {
+    return atomic_load(&touch_crouch);
+}
+
+JNIEXPORT void vsmobile_set_language(const char *locale) {
+    atomic_store(&russian_ui, locale != NULL && strcmp(locale, "ru") == 0);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_isRussianUi(JNIEnv *env, jclass type) {
+    return atomic_load(&russian_ui);
+}
+
+JNIEXPORT void JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_setTouchCrouch(JNIEnv *env, jclass type, jboolean active) {
+    atomic_store(&touch_crouch, active != JNI_FALSE);
+}
+
+JNIEXPORT void vsmobile_set_hotbar(double x, double y, double width, double height) {
+    pthread_mutex_lock(&hotbar_lock);
+    hotbar_bounds[0] = x;
+    hotbar_bounds[1] = y;
+    hotbar_bounds[2] = width;
+    hotbar_bounds[3] = height;
+    pthread_mutex_unlock(&hotbar_lock);
+}
+
+JNIEXPORT jint JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_readGameScreen(JNIEnv *env, jclass type) {
+    int screen = atomic_load(&game_screen);
+    return screen == 1 && atomic_load(&inventory_visible) ? 2 : screen;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_takeKeyboardRequest(JNIEnv *env, jclass type) {
+    return atomic_exchange(&keyboard_requested, false);
+}
+
+JNIEXPORT jint JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_aimTarget(JNIEnv *env, jclass type) {
+    return atomic_load(&aim_target);
+}
+
+JNIEXPORT jint JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_worldInputTick(JNIEnv *env, jclass type) {
+    return (jint)atomic_load(&world_input_tick);
+}
+
+JNIEXPORT jint JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_hotbarSlot(JNIEnv *env, jclass type, jfloat x, jfloat y) {
+    int slot = -1;
+    pthread_mutex_lock(&hotbar_lock);
+    double dx = x - hotbar_bounds[0], dy = y - hotbar_bounds[1];
+    if (dx >= 0 && dx < hotbar_bounds[2] && dy >= 0 && dy < hotbar_bounds[3]) {
+        slot = (int)(dx * 10 / hotbar_bounds[2]);
+    }
+    pthread_mutex_unlock(&hotbar_lock);
+    return slot;
+}
+
 //
 // Created by maks on 14.12.2025.
 //
 
-static void init_logger() {
+static void init_logger(const char *log_path) {
 
-    int logfd = open("/data/data/git.artdeell.dnbootstrap/log.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int logfd = open(log_path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
     if(logfd == -1) {
         LOGI("Failed to set up logger: %s", strerror(errno));
         return;
@@ -31,6 +129,7 @@ static void init_logger() {
     //pipe(pipefd);
     dup2(logfd, 1);
     dup2(logfd, 2);
+    close(logfd);
 
     setvbuf(stdout, NULL, _IOLBF, 4096);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -51,23 +150,26 @@ static int dnb_find_hostfxr(const char* dotnet_root, char_t path_buf[PATH_MAX]) 
     return result;
 }
 
-static void dnb_run_v2(void* hostfxr_ptr, const char* dotnetRoot) {
+static int dnb_run_v2(void* hostfxr_ptr, const char* dotnetRoot, const char *entry) {
     hostfxr_main_startupinfo_fn main_startupinfo_fn = dlsym(hostfxr_ptr, "hostfxr_main_startupinfo");
-    //setenv("MONO_ENV_OPTIONS", "--trace=T:Vintagestory.Client.NoObf.ShaderProgramFinal", true);
-    //setenv("MONO_ENV_OPTIONS", "--interpreter", true);
-    setenv("LIBGL_EGL", "libEGL_angle.so", true);
+    if (main_startupinfo_fn == NULL) {
+        LOGE("Missing runtime entry point: %s", dlerror());
+        return 1;
+    }
+    setenv("LIBGL_EGL", "libEGL_angle.so", 0);
     char hostPath[PATH_MAX];
     snprintf(hostPath, PATH_MAX, "%s/%s", dotnetRoot, "dotnet");
     char appPath[PATH_MAX];
     snprintf(appPath, PATH_MAX, "%s/%s", dotnetRoot, "dotnet.dll");
 
-    const char* argv[] = { hostPath, "Vintagestory.dll" };
+    const char* argv[] = { hostPath, entry };
     const int argc = 2;
 
     LOGI("dotnetRoot: %s appPath: %s", dotnetRoot, appPath);
     pthread_setname_np(pthread_self(), "dnb main thread");
     int rc = main_startupinfo_fn(argc, argv, hostPath, dotnetRoot, appPath);
     LOGI("hostfxr done: %x", rc);
+    return rc;
 }
 
 __attribute((used)) void dnb_main(JavaVM *vm, jobject instance) {
@@ -79,25 +181,45 @@ __attribute((used)) void dnb_main(JavaVM *vm, jobject instance) {
 
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jint JNICALL
 Java_git_artdeell_dnbootstrap_MainActivity_runDotnet(JNIEnv *env, jobject thiz,
-                                                     jstring dotnetRoot, jstring vsDir) {
+                                                     jstring dotnetRoot, jstring vsDir, jstring logPath, jstring entryName) {
 
-    init_logger();
+    const char *log_path = (*env)->GetStringUTFChars(env, logPath, NULL);
+    if (log_path == NULL) return 1;
+    init_logger(log_path);
+    (*env)->ReleaseStringUTFChars(env, logPath, log_path);
 
     char_t path_buf[PATH_MAX];
     const char* dotnet_root = (*env)->GetStringUTFChars(env, dotnetRoot, NULL);
+    if (dotnet_root == NULL) return 1;
     uint32_t result = dnb_find_hostfxr(dotnet_root, path_buf);
 
-    if(result != 0) {
-        LOGI("Cannot find hostfxr: %x", result);
+    if (result != 0) {
+        LOGE("Cannot find hostfxr: %x", result);
+        (*env)->ReleaseStringUTFChars(env, dotnetRoot, dotnet_root);
+        return (jint)result;
     }
 
-    void* hostfxr_ptr = dlopen(path_buf, RTLD_NOW);
-
-    const char* vs_dir = (*env)->GetStringUTFChars(env, vsDir, NULL);
-    chdir(vs_dir);
-    (*env)->ReleaseStringUTFChars(env, vsDir, vs_dir);
-
-    dnb_run_v2(hostfxr_ptr, dotnet_root);
+    void *hostfxr_ptr = dlopen(path_buf, RTLD_NOW);
+    if (hostfxr_ptr == NULL) {
+        LOGE("Cannot load hostfxr: %s", dlerror());
+        (*env)->ReleaseStringUTFChars(env, dotnetRoot, dotnet_root);
+        return 1;
+    }
+    const char *vs_dir = (*env)->GetStringUTFChars(env, vsDir, NULL);
+    int exit_code = 1;
+    if (vs_dir != NULL) {
+        int entered = chdir(vs_dir);
+        (*env)->ReleaseStringUTFChars(env, vsDir, vs_dir);
+        if (entered == 0) {
+            const char *entry = (*env)->GetStringUTFChars(env, entryName, NULL);
+            if (entry != NULL) {
+                exit_code = dnb_run_v2(hostfxr_ptr, dotnet_root, entry);
+                (*env)->ReleaseStringUTFChars(env, entryName, entry);
+            }
+        } else LOGE("Cannot open game directory: %s", strerror(errno));
+    }
+    (*env)->ReleaseStringUTFChars(env, dotnetRoot, dotnet_root);
+    return exit_code;
 }
