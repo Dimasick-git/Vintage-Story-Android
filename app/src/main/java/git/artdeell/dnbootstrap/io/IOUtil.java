@@ -33,7 +33,7 @@ public class IOUtil {
     public static void extractTarGzFile(InputStream inputStream, File targetDir) throws IOException {
         byte[] buffer = new byte[65535];
         String targetPath = targetDir.getCanonicalPath();
-        try(GZIPInputStream gzipInputStream = new GZIPInputStream(inputStream);
+        try(GZIPInputStream gzipInputStream = new GZIPInputStream(inputStream, 64 * 1024);
             TarArchiveInputStream tarStream = new TarArchiveInputStream(gzipInputStream)) {
             TarArchiveEntry entry;
             while((entry = tarStream.getNextEntry()) != null) {

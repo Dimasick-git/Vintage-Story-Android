@@ -61,6 +61,26 @@ Patch("VintagestoryAPI.dll", module =>
     var keyboard = Instruction.Create(OpCodes.Call, MobileNative(editText.DeclaringType, "vsmobile_request_keyboard"));
     Retarget(editText, leftClick, keyboard);
     InsertBefore(editText, leftClick, keyboard);
+
+    var open = Find(module, "Vintagestory.API.Util.NetUtil", "OpenUrlInBrowser");
+    var first = open.Body.Instructions[0];
+    var openHandler = open.Body.ExceptionHandlers.Single(h => h.TryStart == first);
+    var androidOpen = MobileNative(open.DeclaringType, "vsmobile_open_target", module.TypeSystem.String);
+    androidOpen.Parameters[0].MarshalInfo = new MarshalInfo(NativeType.LPStr);
+    var readEnv = module.ImportReference(typeof(Environment).GetMethod(nameof(Environment.GetEnvironmentVariable), [typeof(string)])!);
+    var isEmptyString = module.ImportReference(typeof(string).GetMethod(nameof(string.IsNullOrEmpty), [typeof(string)])!);
+    var hostMarker = Instruction.Create(OpCodes.Ldstr, "VSMOBILE_LIB_DIR");
+    var openDone = open.Body.Instructions.Last();
+    if (openDone.OpCode != OpCodes.Ret) throw new InvalidDataException("Unexpected browser opener exit");
+    openHandler.TryStart = hostMarker;
+    InsertBefore(open, first,
+        hostMarker,
+        Instruction.Create(OpCodes.Call, readEnv),
+        Instruction.Create(OpCodes.Call, isEmptyString),
+        Instruction.Create(OpCodes.Brtrue, first),
+        Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Call, androidOpen),
+        Instruction.Create(OpCodes.Leave, openDone));
     PatchEntityGrowth(module);
 });
 
@@ -119,6 +139,7 @@ Patch("VintagestoryLib.dll", module =>
     PatchTouchCrouch(module);
     PatchLiveLanguage(module);
     PatchMainMenuContacts(module);
+    PatchMusicQueue(module);
 
     var crashWrapper = Find(module, "Vintagestory.ClientNative.CrashReporter", "Start");
     var catchBlock = crashWrapper.Body.ExceptionHandlers.Single(h => h.HandlerType == ExceptionHandlerType.Catch);
@@ -202,12 +223,14 @@ static void PatchEntityGrowth(ModuleDefinition module)
 
 static void PatchMainMenuContacts(ModuleDefinition module)
 {
+    const string projectUrl = "https://github.com/Dimasick-git/Vintage-Story-Android";
+    const string versionLabel = "1.22.7 (Stable) by Dimasick-git";
     var compose = Find(module, "Vintagestory.Client.GuiCompositeMainMenuLeft", "Compose");
     var label = compose.Body.Instructions.Single(i => i.Operand is "mainmenu-loggedin");
     var translate = compose.Body.Instructions.SkipWhile(i => i != label).First(i =>
         IsCall(i, "Vintagestory.API.Config.Lang", "Get"));
     const string footer = "<br>Telegram: <a href=\"https://t.me/Ryazhenkacfw\">@Ryazhenkacfw</a>"
-        + "<br>Android: Dimasick-git</font>";
+        + "</font>";
     var addContacts = new MethodDefinition("AddAndroidContacts",
         Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.String);
     addContacts.Parameters.Add(new ParameterDefinition("accountText", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.String));
@@ -260,6 +283,10 @@ static void PatchMainMenuContacts(ModuleDefinition module)
         .First(i => IsCall(i, "Vintagestory.API.Config.Lang", "Get"));
     const string telegram = "<a href=\"https://t.me/Ryazhenkacfw\">Telegram @Ryazhenkacfw</a>";
     var afterGreeting = translateGreeting.Next;
+    InsertBefore(greeting, afterGreeting,
+        Instruction.Create(OpCodes.Ldstr, "https://fplay.org/vs/"),
+        Instruction.Create(OpCodes.Ldstr, projectUrl),
+        Instruction.Create(OpCodes.Callvirt, replace));
     foreach (string discordLabel in new[] { "our DISCORD", "в ДИСКОРДЕ", "у нас в ДИСКОРДІ" })
     {
         InsertBefore(greeting, afterGreeting,
@@ -267,6 +294,78 @@ static void PatchMainMenuContacts(ModuleDefinition module)
             Instruction.Create(OpCodes.Ldstr, telegram),
             Instruction.Create(OpCodes.Callvirt, replace));
     }
+
+    var update = Find(module, compose.DeclaringType.FullName, "onUpdateGame");
+    update.Body.Instructions.Single(i => i.Operand is "https://fplay.org/vs").Operand = projectUrl;
+    var font = (MethodReference)compose.Body.Instructions.First(i =>
+        i.Operand is MethodReference { Name: "WithFontSize", DeclaringType.Name: "CairoFont" }).Operand;
+    foreach (var method in new[] {
+        Find(module, compose.DeclaringType.FullName, "OnGuiScaleChanged"),
+        Find(module, "Vintagestory.Client.ScreenManager", "Start")
+    })
+    {
+        var labelRead = method.Body.Instructions.Single(i =>
+            i.Operand is FieldReference { Name: "LongGameVersion" });
+        labelRead.OpCode = OpCodes.Ldstr;
+        labelRead.Operand = versionLabel;
+        var detailFont = labelRead.Next;
+        if (!IsCall(detailFont, "Vintagestory.API.Client.CairoFont", "WhiteDetailText"))
+            throw new InvalidDataException("Unexpected version label font");
+        InsertBefore(method, detailFont.Next, Instruction.Create(OpCodes.Ldc_R4, 12f),
+            Instruction.Create(OpCodes.Callvirt, font));
+    }
+}
+
+static void PatchMusicQueue(ModuleDefinition module)
+{
+    var queue = Find(module, "Vintagestory.Client.NoObf.SystemMusicEngine", "ProcessTrackQueue");
+    var load = queue.Body.Instructions.Single(i => IsCall(i, "Vintagestory.Client.ScreenManager", "LoadMusicTrack"));
+    var decoder = (MethodReference)load.Operand;
+    var cast = load.Next;
+    var callback = queue.Body.Instructions.Single(i =>
+        i.OpCode == OpCodes.Ldftn && i.Operand is MethodReference { Name: "<ProcessTrackQueue>b__0" });
+    var failed = callback.Previous.Previous.Previous;
+    if (cast.OpCode != OpCodes.Isinst || failed.OpCode != OpCodes.Ldarg_0)
+        throw new InvalidDataException("Unexpected music load callback");
+
+    var guarded = new MethodDefinition("TryLoadMusicTrack",
+        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, (TypeReference)cast.Operand);
+    var asset = decoder.Parameters[0].ParameterType;
+    guarded.Parameters.Add(new ParameterDefinition("asset", Mono.Cecil.ParameterAttributes.None, asset));
+    var result = new VariableDefinition(guarded.ReturnType);
+    guarded.Body.Variables.Add(result);
+    guarded.Body.InitLocals = true;
+    queue.DeclaringType.Methods.Add(guarded);
+
+    var entry = Instruction.Create(OpCodes.Ldarg_0);
+    var onOom = Instruction.Create(OpCodes.Pop);
+    var finish = Instruction.Create(OpCodes.Ldloc, result);
+    var il = guarded.Body.GetILProcessor();
+    il.Append(entry);
+    il.Emit(OpCodes.Call, decoder);
+    il.Emit(OpCodes.Isinst, guarded.ReturnType);
+    il.Emit(OpCodes.Stloc, result);
+    il.Emit(OpCodes.Leave, finish);
+    il.Append(onOom);
+    var clear = new MethodReference("set_Data", module.TypeSystem.Void, asset) { HasThis = true };
+    clear.Parameters.Add(new ParameterDefinition(new ArrayType(module.TypeSystem.Byte)));
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldnull);
+    il.Emit(OpCodes.Callvirt, clear);
+    il.Emit(OpCodes.Leave, finish);
+    il.Append(finish);
+    il.Emit(OpCodes.Ret);
+    guarded.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+    {
+        CatchType = module.ImportReference(typeof(OutOfMemoryException)),
+        TryStart = entry, TryEnd = onOom, HandlerStart = onOom, HandlerEnd = finish
+    });
+
+    load.Operand = guarded;
+    cast.OpCode = OpCodes.Nop;
+    cast.Operand = null;
+    InsertBefore(queue, cast, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Brtrue, cast),
+        Instruction.Create(OpCodes.Pop), Instruction.Create(OpCodes.Br, failed));
 }
 
 static void PatchTouchUi(ModuleDefinition module)
@@ -619,6 +718,9 @@ static void PatchMinimumGraphics(ModuleDefinition module, MethodDefinition start
     var setters = select.Body.Instructions.SkipWhile(i => i != first).TakeWhile(i => i != last.Next).ToArray();
     if (first.OpCode != OpCodes.Ldloc_0 || setters.Length == 0 || setters[^1] != last)
         throw new InvalidDataException("Unexpected graphics preset setters");
+    if (first.Next.Operand is not FieldReference { Name: "PresetId" } presetId)
+        throw new InvalidDataException("Unexpected graphics preset ID");
+    PatchLowMemoryCaches(module, minimum, presetId);
 
     var apply = new MethodDefinition("ApplySettings", Mono.Cecil.MethodAttributes.Assembly
         | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
@@ -646,6 +748,49 @@ static void PatchMinimumGraphics(ModuleDefinition module, MethodDefinition start
     var initialResize = setup.Body.Instructions.Single(i => IsCall(i, settings, "get_IsNewSettingsFile"));
     initialResize.OpCode = OpCodes.Ldc_I4_0;
     initialResize.Operand = null;
+}
+
+static void PatchLowMemoryCaches(ModuleDefinition module, FieldReference minimum, FieldReference presetId)
+{
+    const string settings = "Vintagestory.Client.NoObf.ClientSettings";
+    var readMode = Find(module, settings, "get_OptimizeRamMode");
+    var readPreset = Find(module, settings, "get_GraphicsPresetId");
+    var readEnv = module.ImportReference(typeof(Environment).GetMethod(nameof(Environment.GetEnvironmentVariable), [typeof(string)])!);
+    var equal = module.ImportReference(typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)])!);
+    var cacheMode = new MethodDefinition("GetResourceCacheRamMode",
+        Mono.Cecil.MethodAttributes.Assembly | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Int32);
+    readMode.DeclaringType.Methods.Add(cacheMode);
+    var il = cacheMode.Body.GetILProcessor();
+    var finish = Instruction.Create(OpCodes.Ret);
+    il.Emit(OpCodes.Call, readMode);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Ldc_I4_2);
+    il.Emit(OpCodes.Bge, finish);
+    il.Emit(OpCodes.Ldstr, "VSMOBILE_LOW_RAM");
+    il.Emit(OpCodes.Call, readEnv);
+    il.Emit(OpCodes.Ldstr, "1");
+    il.Emit(OpCodes.Call, equal);
+    il.Emit(OpCodes.Brfalse, finish);
+    il.Emit(OpCodes.Call, readPreset);
+    il.Emit(OpCodes.Ldsfld, minimum);
+    il.Emit(OpCodes.Ldfld, presetId);
+    il.Emit(OpCodes.Bne_Un, finish);
+    il.Emit(OpCodes.Pop);
+    il.Emit(OpCodes.Ldc_I4_2);
+    il.Append(finish);
+
+    // Use the game's lazy loading and smaller caches without changing saved
+    // graphics settings or enabling its periodic forced GC on the render thread.
+    foreach (var method in new[] {
+        Find(module, "Vintagestory.Client.ScreenManager", "LoadSoundsSlow"),
+        Find(module, "Vintagestory.Client.LoadedSoundNative", "Dispose"),
+        Find(module, "Vintagestory.Client.NoObf.ShapeTesselatorManager", "LoadDone"),
+        Find(module, "Vintagestory.Client.NoObf.SystemRenderParticles", ".ctor")
+    })
+    {
+        var call = method.Body.Instructions.Single(i => IsCall(i, settings, "get_OptimizeRamMode"));
+        call.Operand = cacheMode;
+    }
 }
 
 static void PatchTouchCamera(ModuleDefinition module)

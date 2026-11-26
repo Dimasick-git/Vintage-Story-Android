@@ -254,7 +254,13 @@ public class FolderProvider extends DocumentsProvider {
 
     @Override
     public boolean isChildDocument(String parentDocumentId, String documentId) {
-        return documentId.startsWith(parentDocumentId);
+        try {
+            File parent = getFileForDocId(parentDocumentId);
+            File child = getFileForDocId(documentId);
+            return child.getPath().startsWith(parent.getPath() + File.separator);
+        } catch (FileNotFoundException error) {
+            return false;
+        }
     }
 
     /**
@@ -270,10 +276,17 @@ public class FolderProvider extends DocumentsProvider {
     /**
      * Get the file given a document id (the reverse of {@link #getDocIdForFile(File)}).
      */
-    private static File getFileForDocId(String docId) throws FileNotFoundException {
-        final File f = new File(docId);
-        if (!f.exists()) throw new FileNotFoundException(f.getAbsolutePath() + " not found");
-        return f;
+    private File getFileForDocId(String docId) throws FileNotFoundException {
+        try {
+            File file = new File(docId).getCanonicalFile();
+            File base = BASE_DIR.getCanonicalFile();
+            if (file.exists() && (file.equals(base) || file.getPath().startsWith(base.getPath() + File.separator))) {
+                return file;
+            }
+        } catch (IOException error) {
+            throw new FileNotFoundException("Invalid document ID");
+        }
+        throw new FileNotFoundException("Document unavailable");
     }
 
     private static String getMimeType(File file) {
@@ -334,9 +347,11 @@ public class FolderProvider extends DocumentsProvider {
     @Override
     @TargetApi(26)
     public DocumentsContract.Path findDocumentPath(@Nullable String parentDocumentId, String childDocumentId) throws FileNotFoundException {
-        File source = BASE_DIR;
-        if(parentDocumentId != null) source = getFileForDocId(parentDocumentId);
+        File source = getFileForDocId(parentDocumentId == null ? BASE_DIR.getAbsolutePath() : parentDocumentId);
         File destination = getFileForDocId(childDocumentId);
+        if (!destination.equals(source) && !destination.getPath().startsWith(source.getPath() + File.separator)) {
+            throw new FileNotFoundException("Document is outside the starting folder");
+        }
         List<String> pathIds = new ArrayList<>();
         while(!source.equals(destination) && destination != null) {
             pathIds.add(getDocIdForFile(destination));
@@ -344,8 +359,7 @@ public class FolderProvider extends DocumentsProvider {
         }
         pathIds.add(getDocIdForFile(source));
         Collections.reverse(pathIds);
-        Log.i("FolderProvider", pathIds.toString());
-        return new DocumentsContract.Path(getDocIdForFile(source), pathIds);
+        return new DocumentsContract.Path(parentDocumentId == null ? getDocIdForFile(BASE_DIR) : null, pathIds);
     }
 
     private Uri createUriForDocId(String documentId) throws FileNotFoundException {

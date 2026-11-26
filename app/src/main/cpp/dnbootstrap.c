@@ -30,6 +30,8 @@ static double hotbar_bounds[4];
 static double minimap_bounds[4];
 static atomic_bool map_requested;
 static atomic_bool background_save_requested;
+static pthread_mutex_t open_target_lock = PTHREAD_MUTEX_INITIALIZER;
+static char open_target[PATH_MAX];
 
 JNIEXPORT void vsmobile_clear_minimap(void) {
     pthread_mutex_lock(&hud_bounds_lock);
@@ -62,6 +64,22 @@ JNIEXPORT int vsmobile_take_background_save(void) {
 
 JNIEXPORT void vsmobile_request_keyboard(void) {
     atomic_store(&keyboard_requested, true);
+}
+
+JNIEXPORT void vsmobile_open_target(const char *target) {
+    if (target == NULL || strlen(target) >= sizeof(open_target)) return;
+    pthread_mutex_lock(&open_target_lock);
+    strcpy(open_target, target);
+    pthread_mutex_unlock(&open_target_lock);
+}
+
+JNIEXPORT jstring JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_takeOpenTarget(JNIEnv *env, jclass type) {
+    pthread_mutex_lock(&open_target_lock);
+    jstring result = open_target[0] ? (*env)->NewStringUTF(env, open_target) : NULL;
+    open_target[0] = '\0';
+    pthread_mutex_unlock(&open_target_lock);
+    return result;
 }
 
 JNIEXPORT void vsmobile_set_inventory(int visible) {

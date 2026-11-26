@@ -1,7 +1,5 @@
 package git.artdeell.dnbootstrap.io;
 
-import android.util.Log;
-
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,16 +10,6 @@ public class ReadCountInputStream extends FilterInputStream {
     public ReadCountInputStream(InputStream in, Callback callback) {
         super(in);
         this.callback = callback;
-    }
-
-    @Override
-    public int read(byte[] b) throws IOException {
-        int rc = super.read(b);
-        if(rc != -1) {
-            readBytes += rc;
-            updateBytesRead();
-        }
-        return rc;
     }
 
     @Override
@@ -56,6 +44,20 @@ public class ReadCountInputStream extends FilterInputStream {
 
     private void updateBytesRead() {
         if(readBytes < 1024 * 1024) return;
+        flushBytesRead();
+    }
+
+    @Override
+    public void close() throws IOException {
+        try {
+            super.close();
+        } finally {
+            flushBytesRead();
+        }
+    }
+
+    private void flushBytesRead() {
+        if (readBytes == 0) return;
         callback.updateBytesRead(readBytes);
         readBytes = 0;
     }

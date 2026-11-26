@@ -38,4 +38,5 @@
     <string name="manage_data_share_log_file">Open data directory</string>
     <string name="manage_data_done">Done!</string>
     <string name="storageProviderAuthorities">git.dimasick.vintagestory.mobile.gamefiles</string>
+    <string name="open_target_failed">Could not open the link or folder</string>
 </resources>

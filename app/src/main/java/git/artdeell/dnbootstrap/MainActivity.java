@@ -5,6 +5,10 @@ import static android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.system.Os;
 import android.content.Context;
 import android.graphics.Point;
@@ -17,10 +21,12 @@ import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import androidx.annotation.RequiresApi;
 
 import java.io.File;
+import java.io.IOException;
 
 import git.artdeell.dnbootstrap.assets.AppDirs;
 import git.artdeell.dnbootstrap.glfw.GLFW;
@@ -85,6 +91,8 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
             Os.setenv("VSMOBILE_WIDTH", Integer.toString(size.x), true);
             Os.setenv("VSMOBILE_HEIGHT", Integer.toString(size.y), true);
             Os.setenv("VSMOBILE_MEMORY", Long.toString(memory.totalMem), true);
+            boolean lowRam = memory.totalMem > 0 && memory.totalMem <= 4L * 1024 * 1024 * 1024;
+            Os.setenv("VSMOBILE_LOW_RAM", lowRam ? "1" : "0", true);
         } catch (android.system.ErrnoException error) {
             android.util.Log.w("VintageStory", "Couldn't set display and memory data", error);
         }
@@ -93,6 +101,33 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     @Override
     public void requestSoftInput() {
         touchCharInput.requestKeyboard();
+    }
+
+    public void openGameTarget(String target) {
+        try {
+            Uri uri = Uri.parse(target);
+            if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                    && uri.getHost() != null) {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                return;
+            }
+            File home = new File(getFilesDir(), "home").getCanonicalFile();
+            File directory = new File(target).getCanonicalFile();
+            if (!directory.getPath().startsWith(home.getPath() + File.separator) || !directory.isDirectory()) {
+                Toast.makeText(this, R.string.open_target_failed, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            Intent files = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                files.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                        getString(R.string.storageProviderAuthorities), directory.getAbsolutePath()));
+            }
+            startActivity(files);
+        } catch (ActivityNotFoundException | IOException error) {
+            android.util.Log.w("VintageStory", "Could not open game link or folder", error);
+            Toast.makeText(this, R.string.open_target_failed, Toast.LENGTH_SHORT).show();
+        }
     }
 
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)

@@ -1,6 +1,7 @@
 package git.artdeell.dnbootstrap.input;
 
 import android.content.Context;
+import git.artdeell.dnbootstrap.MainActivity;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.os.SystemClock;
@@ -89,6 +90,10 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             }
             if (hasWindowFocus() && takeKeyboardRequest() && getContext() instanceof SoftInputCallback) {
                 ((SoftInputCallback) getContext()).requestSoftInput();
+            }
+            if (hasWindowFocus() && getContext() instanceof MainActivity) {
+                String target = takeOpenTarget();
+                if (target != null) ((MainActivity) getContext()).openGameTarget(target);
             }
             postDelayed(this, 60);
         }
@@ -567,6 +572,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
 
     private static native int readGameScreen();
     private static native boolean takeKeyboardRequest();
+    private static native String takeOpenTarget();
     private static native int hotbarSlot(float x, float y);
     private static native boolean hitMinimap(float x, float y, boolean open);
     private static native int aimTarget();

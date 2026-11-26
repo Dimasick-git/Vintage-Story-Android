@@ -4,4 +4,5 @@
     <string name="grid_layout_editor_done">Сохранить и выйти</string>
     <string name="grid_layout_new_button">Новая кнопка</string>
     <string name="grid_layout_save_failed">Раскладку не удалось сохранить. Изменения остались в редакторе.</string>
+    <string name="open_target_failed">Не удалось открыть ссылку или папку</string>
 </resources>

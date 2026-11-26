@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -25,6 +26,7 @@ public static class LocalLan
     public static bool VerifyPlayerAuth(ServerConfig config) => !Registered(config) && config.VerifyPlayerAuth;
     public static bool IsPrivateAddress(IPAddress address)
     {
+        if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (address.AddressFamily != AddressFamily.InterNetwork) return false;
         byte[] b = address.GetAddressBytes();
         if (b[3] is 0 or 255) return false;
@@ -54,8 +56,8 @@ public static class LocalLan
         if (!LocalProfiles.IsHorizon) socket.DualMode = value;
     }
     public static string ConfirmText(string original) => !LocalProfiles.IsActive ? original : Text(
-        "Открыть мир для локальных профилей в одной сети Wi-Fi? Проверка аккаунта для этой LAN-сессии отключена. Пароль мира, блокировки и ограничения игроков сохраняются. На другом Switch добавьте IPv4 хоста в разделе сетевой игры.",
-        "Open this world to local profiles on the same Wi-Fi network? Account verification is off for this LAN session. World passwords, bans and player limits remain. On the other Switch add the host IPv4 in Multiplayer.");
+        "Открыть мир для локальных профилей в одной сети Wi-Fi? Проверка аккаунта для этой LAN-сессии отключена. Пароль мира, блокировки и ограничения игроков сохраняются. На втором устройстве добавьте IPv4 хоста в разделе сетевой игры.",
+        "Open this world to local profiles on the same Wi-Fi network? Account verification is off for this LAN session. World passwords, bans and player limits remain. Enter the host's IPv4 address in Multiplayer on the other device.");
     public static string InternetNotice() => Text("Локальный профиль работает только в LAN. Интернет-публикация и UPnP недоступны. Для внешних серверов перезапустите игру и выберите FPlay. Подтверждение оставит мир открытым только для LAN.",
         "Local profiles support LAN only. Internet publishing and UPnP are unavailable. Restart and choose FPlay for public servers. Confirm keeps this world open for LAN only.");
     public static string Text(string ru, string en) => Lang.CurrentLocale?.StartsWith("ru", StringComparison.OrdinalIgnoreCase) == true ? ru : en;
@@ -63,8 +65,26 @@ public static class LocalLan
     static extern int vsnx_local_ipv4([Out] byte[] output, int capacity);
     public static string LocalAddress()
     {
+#if VINTAGE_ANDROID
+        // Android can report cellular and VPN interfaces before Wi-Fi.
+        try
+        {
+            foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces()
+                .Where(i => i.OperationalStatus == OperationalStatus.Up &&
+                    (i.Name.StartsWith("wlan", StringComparison.Ordinal) || i.Name.StartsWith("eth", StringComparison.Ordinal)))
+                .OrderByDescending(i => i.Name.StartsWith("wlan", StringComparison.Ordinal)))
+            {
+                var local = adapter.GetIPProperties().UnicastAddresses
+                    .FirstOrDefault(ip => !IPAddress.IsLoopback(ip.Address) && IsPrivateAddress(ip.Address));
+                if (local != null) return local.Address.ToString();
+            }
+        }
+        catch (NetworkInformationException) { }
+        return Text("Нет адреса Wi-Fi", "Wi-Fi address unavailable");
+#else
         if (!LocalProfiles.IsHorizon) return RuntimeEnv.GetLocalIpAddress();
         var output = new byte[16];
         return vsnx_local_ipv4(output, output.Length) == 0 ? Encoding.ASCII.GetString(output, 0, Array.IndexOf(output, (byte)0)) : "Wi-Fi unavailable";
+#endif
     }
 }
