@@ -47,7 +47,7 @@ il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Ldc_I4_1);il.Emit(OpCodes.Stfld,manager
 il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Ldc_I4_0);il.Emit(OpCodes.Stfld,manager.Fields.Single(f=>f.Name=="awaitValidation"));
 il.Emit(OpCodes.Ldarg_0);il.Emit(OpCodes.Call,M(manager.FullName,"DoGameInitStage4"));il.Emit(OpCodes.Ret);
 var original=Instruction.Create(OpCodes.Ldarg_0); var end=stage.Body.GetILProcessor();
-end.Emit(OpCodes.Call,P("LocalProfiles",android ? "get_IsSupported" : "get_IsHorizon"));end.Emit(OpCodes.Brfalse,original);
+end.Emit(OpCodes.Call,P("LocalProfiles","get_IsSupported"));end.Emit(OpCodes.Brfalse,original);
 var stage3=M(manager.FullName,"DoGameInitStage3");
 end.Emit(OpCodes.Ldsfld,(FieldReference)stage3.Body.Instructions.First(i=>i.OpCode==OpCodes.Ldsfld&&i.Operand is FieldReference f&&f.Name=="Platform").Operand);
 end.Emit(OpCodes.Ldc_I4_1);end.Emit(OpCodes.Callvirt,(MethodReference)stage3.Body.Instructions.First(i=>i.Operand is MethodReference r&&r.Name=="ToggleOffscreenBuffer").Operand);
@@ -98,6 +98,76 @@ var lan=M(pause.FullName,"onOpenToLan");var textCall=lan.Body.Instructions.Singl
 var internet=M(pause.FullName,"onOpenToInternet");var oldInet=internet.Body.Instructions[0];Prefix(internet,
  Instruction.Create(OpCodes.Call,P("LocalProfiles","get_IsActive")),Instruction.Create(OpCodes.Brfalse,oldInet),Instruction.Create(OpCodes.Ldarg_0),Instruction.Create(OpCodes.Ldc_I4_0),Instruction.Create(OpCodes.Call,P("LocalLan","InternetNotice")),Instruction.Create(OpCodes.Ldc_I4_0),Instruction.Create(OpCodes.Call,M(pause.FullName,"RequireConfirm")),Instruction.Create(OpCodes.Ret));
 var pauseCtor=pause.Methods.Single(m=>m.IsConstructor&&!m.IsStatic);var address=pauseCtor.Body.Instructions.Single(i=>i.Operand is MethodReference r&&r.Name=="GetLocalIpAddress");address.OpCode=OpCodes.Call;address.Operand=P("LocalLan","LocalAddress");changed.Add(pauseCtor.FullName);
+
+// Discovery extends the normal server list without writing temporary entries to disk.
+var discovery = p.MainModule.GetType("VintageStoryNX.LocalLanDiscovery");
+if (discovery != null)
+{
+    const string browser = "Vintagestory.Client.GuiScreenMultiplayer";
+    var screenLoaded = M(browser, "OnScreenLoaded");
+    var init = M(browser, "InitGui");
+    foreach (var (key, format) in new[] { ("multiplayer-yourservers", "Title"), ("offlinemultiplayerwarning", "Hint") })
+    {
+        var label = init.Body.Instructions.Single(i => i.Operand is string text && text == key);
+        var translate = label.Next.Next;
+        if (translate.Operand is not MethodReference { Name: "Get", DeclaringType.Name: "Lang" })
+            throw new InvalidDataException("Unexpected multiplayer label");
+        init.Body.GetILProcessor().InsertAfter(translate, Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", format)));
+        changed.Add(init.FullName);
+    }
+    var actionCtor = module.ImportReference(typeof(Action).GetConstructor([typeof(object), typeof(IntPtr)])!);
+    InsertAt(screenLoaded, screenLoaded.Body.Instructions.Last(),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldftn, init), Instruction.Create(OpCodes.Newobj, actionCtor),
+        Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "Browse")));
+
+    var frame = M(manager.FullName, "OnNewFrame");
+    Prefix(frame, Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, manager.Fields.Single(f => f.Name == "CurrentScreen")),
+        Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "Poll")));
+
+    var entries = M(browser, "LoadServerEntries");
+    var rows = entries.Body.Instructions.Last().Previous;
+    var servers = entries.DeclaringType.Fields.Single(f => f.Name == "serverentries");
+    if (rows.OpCode != OpCodes.Ldloc_1) throw new InvalidDataException("Unexpected multiplayer list return");
+    InsertAt(entries, rows, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, servers),
+        Instruction.Create(OpCodes.Ldloc_1), Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "Append")));
+
+    var edit = M(browser, "OnClickCellRight");
+    var originalEdit = edit.Body.Instructions[0];
+    Prefix(edit, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, servers),
+        Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "IsDiscovered")),
+        Instruction.Create(OpCodes.Brfalse, originalEdit), Instruction.Create(OpCodes.Ret));
+
+    var join = M(browser, "OnClickCellLeft");
+    var originalJoin = join.Body.Instructions[0];
+    Prefix(join, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, servers), Instruction.Create(OpCodes.Ldarg_1),
+        Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "EnterPassword")),
+        Instruction.Create(OpCodes.Brfalse, originalJoin), Instruction.Create(OpCodes.Ret));
+
+    var udpStart = command.Body.Instructions.Single(i => i.Operand is MethodReference
+        { Name: "Start", DeclaringType.FullName: "Vintagestory.Common.UNetServer" });
+    var port = server.FieldType.Resolve().Fields.Single(f => f.Name == "CurrentPort");
+    InsertAt(command, udpStart.Next, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, server),
+        Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Ldfld, port),
+        Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "HostOpened")));
+    var disabled = command.Body.Instructions.Single(i => i.Operand is "LAN connections disabled");
+    InsertAt(command, disabled, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, server),
+        Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "HostClosed")));
+
+    var stop = M(server.FieldType.FullName, "Stop");
+    Prefix(stop, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, P("LocalLanDiscovery", "HostClosed")));
+}
+
+void InsertAt(MethodDefinition method, Instruction anchor, params Instruction[] instructions)
+{
+    var il = method.Body.GetILProcessor();
+    foreach (var instruction in method.Body.Instructions)
+        if (instruction.Operand == anchor) instruction.Operand = instructions[0];
+    foreach (var instruction in instructions) il.InsertBefore(anchor, instruction);
+    changed.Add(method.FullName);
+}
 if (!android) {
 var login=module.GetType("Vintagestory.Client.GuiScreenLogin");var forgot=M(login.FullName,"OnForgotPwd");var oldForgot=forgot.Body.Instructions[0];
 Prefix(forgot,Instruction.Create(OpCodes.Call,P("LocalProfiles","get_IsHorizon")),Instruction.Create(OpCodes.Brfalse,oldForgot),Instruction.Create(OpCodes.Ldarg_0),Instruction.Create(OpCodes.Call,P("ProfileMode","ShowAccountHelp")),Instruction.Create(OpCodes.Ldc_I4_1),Instruction.Create(OpCodes.Ret));

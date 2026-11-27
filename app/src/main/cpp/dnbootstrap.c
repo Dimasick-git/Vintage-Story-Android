@@ -30,6 +30,8 @@ static double hotbar_bounds[4];
 static double minimap_bounds[4];
 static atomic_bool map_requested;
 static atomic_bool background_save_requested;
+static atomic_bool world_closed;
+static atomic_int reduce_view_requested;
 static pthread_mutex_t open_target_lock = PTHREAD_MUTEX_INITIALIZER;
 static char open_target[PATH_MAX];
 
@@ -42,6 +44,8 @@ JNIEXPORT void vsmobile_clear_minimap(void) {
 
 JNIEXPORT void vsmobile_set_screen(int screen) {
     atomic_store(&game_screen, screen);
+    if (screen != 0) atomic_store(&world_closed, false);
+    if (screen != 1) atomic_store(&reduce_view_requested, 0);
     atomic_store(&background_save_requested, false);
     atomic_store(&keyboard_requested, false);
     atomic_store(&inventory_visible, false);
@@ -51,6 +55,36 @@ JNIEXPORT void vsmobile_set_screen(int screen) {
     hotbar_bounds[2] = 0;
     pthread_mutex_unlock(&hud_bounds_lock);
     vsmobile_clear_minimap();
+}
+
+JNIEXPORT void vsmobile_notify_world_closed(void) {
+    atomic_store(&world_closed, true);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_git_artdeell_dnbootstrap_input_ControlLayout_takeWorldClosed(JNIEnv *env, jclass type) {
+    return atomic_exchange(&world_closed, false);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_git_artdeell_dnbootstrap_MainActivity_isWorldRunning(JNIEnv *env, jclass type) {
+    return atomic_load(&game_screen) == 1;
+}
+
+JNIEXPORT void JNICALL
+Java_git_artdeell_dnbootstrap_MainActivity_requestMemoryRelief(JNIEnv *env, jclass type,
+                                                              jboolean trim, jboolean save) {
+    if (atomic_load(&game_screen) != 1) return;
+    if (save) atomic_store(&reduce_view_requested, 2);
+    else if (trim) {
+        int none = 0;
+        atomic_compare_exchange_strong(&reduce_view_requested, &none, 1);
+    }
+    if (save) atomic_store(&background_save_requested, true);
+}
+
+JNIEXPORT int vsmobile_take_view_reduction(void) {
+    return atomic_exchange(&reduce_view_requested, 0);
 }
 
 JNIEXPORT void JNICALL

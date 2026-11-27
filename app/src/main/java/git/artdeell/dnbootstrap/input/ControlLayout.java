@@ -92,8 +92,10 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
                 ((SoftInputCallback) getContext()).requestSoftInput();
             }
             if (hasWindowFocus() && getContext() instanceof MainActivity) {
+                MainActivity activity = (MainActivity) getContext();
                 String target = takeOpenTarget();
-                if (target != null) ((MainActivity) getContext()).openGameTarget(target);
+                if (target != null) activity.openGameTarget(target);
+                if (readGameScreen() == 0 && takeWorldClosed()) activity.onGameWorldClosed();
             }
             postDelayed(this, 60);
         }
@@ -573,6 +575,11 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static native int readGameScreen();
     private static native boolean takeKeyboardRequest();
     private static native String takeOpenTarget();
+    private static native boolean takeWorldClosed();
+
+    public boolean isInMenu() {
+        return readGameScreen() == 0;
+    }
     private static native int hotbarSlot(float x, float y);
     private static native boolean hitMinimap(float x, float y, boolean open);
     private static native int aimTarget();

@@ -65,7 +65,7 @@ public static class LocalProfiles
 #if VINTAGE_ANDROID
         OperatingSystem.IsAndroid() || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VSMOBILE_LIB_DIR"));
 #else
-        IsHorizon;
+        IsHorizon || OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("VSNX_DESKTOP_LAN") == "1";
 #endif
     public static bool IsActive => IsSupported && active;
     public static string PlayerUid => IsActive ? current?.Uid ?? string.Empty : string.Empty;

@@ -132,8 +132,13 @@ Patch("VintagestoryLib.dll", module =>
     PatchTransparencyStorage(module);
     PatchLiveGraphics(module);
     PatchMinimumGraphics(module, start, defaultGuiScale);
+    PatchAndroidViewDistance(module);
+    PatchAndroidMemoryPressure(module);
+    PatchChunkUploadBudget(module);
+    PatchNearbyChunkPriority(module);
 
     PatchTouchUi(module);
+    PatchWorldReturn(module);
     PatchBackgroundSave(module);
     PatchTouchCamera(module);
     PatchTouchCrouch(module);
@@ -314,6 +319,197 @@ static void PatchMainMenuContacts(ModuleDefinition module)
         InsertBefore(method, detailFont.Next, Instruction.Create(OpCodes.Ldc_R4, 12f),
             Instruction.Create(OpCodes.Callvirt, font));
     }
+}
+
+static void PatchAndroidViewDistance(ModuleDefinition module)
+{
+    const string settings = "Vintagestory.Client.NoObf.ClientSettings";
+    const int maxViewDistance = 96;
+    var min = module.ImportReference(typeof(Math).GetMethod(nameof(Math.Min), [typeof(int), typeof(int)])!);
+    var getDistance = Find(module, settings, "get_ViewDistance");
+    var result = getDistance.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+    InsertBefore(getDistance, result, Instruction.Create(OpCodes.Ldc_I4, maxViewDistance),
+        Instruction.Create(OpCodes.Call, min));
+    var setDistance = Find(module, settings, "set_ViewDistance");
+    var parameter = setDistance.Parameters.Single();
+    InsertBefore(setDistance, setDistance.Body.Instructions[0],
+        Instruction.Create(OpCodes.Ldarg, parameter), Instruction.Create(OpCodes.Ldc_I4, maxViewDistance),
+        Instruction.Create(OpCodes.Call, min), Instruction.Create(OpCodes.Starg, parameter));
+    var controls = Find(module, "Vintagestory.Client.NoObf.GuiCompositeSettings", "SetGfxValues");
+    var displayed = controls.Body.Instructions.Single(i => IsCall(i, settings, "get_ViewDistance"));
+    var maximum = displayed.Next.Next;
+    if (maximum.Operand is not 1536) throw new InvalidDataException("Unexpected view distance slider maximum");
+    maximum.Operand = maxViewDistance;
+}
+
+static void PatchWorldReturn(ModuleDefinition module)
+{
+    const string manager = "Vintagestory.Client.ScreenManager";
+    var startMenu = Find(module, manager, "StartMainMenu");
+    var current = startMenu.DeclaringType.Fields.Single(f => f.Name == "CurrentScreen");
+    var platform = startMenu.DeclaringType.Fields.Single(f => f.Name == "Platform");
+    var isRunning = platform.FieldType.Resolve().Methods.Single(m => m.Name == "get_IsServerRunning");
+    var done = startMenu.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+    var snapshot = new VariableDefinition(current.FieldType);
+    startMenu.Body.Variables.Add(snapshot);
+    startMenu.Body.InitLocals = true;
+    InsertBefore(startMenu, startMenu.Body.Instructions[0], Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, current), Instruction.Create(OpCodes.Stloc, snapshot));
+
+    var notify = MobileNative(startMenu.DeclaringType, "vsmobile_notify_world_closed");
+    var checkServer = Instruction.Create(OpCodes.Ldsfld, platform);
+    var hook = new List<Instruction>();
+    foreach (string type in new[] { "GuiScreenExitingServer", "GuiScreenRunningGame", "GuiScreenConnectingToServer", "GuiScreenLoadingGame", "GuiScreenDisconnected" })
+    {
+        hook.Add(Instruction.Create(OpCodes.Ldloc, snapshot));
+        hook.Add(Instruction.Create(OpCodes.Isinst, module.GetTypes().Single(t => t.Name == type)));
+        hook.Add(Instruction.Create(OpCodes.Brtrue, checkServer));
+    }
+    hook.Add(Instruction.Create(OpCodes.Br, done));
+    hook.Add(checkServer);
+    hook.Add(Instruction.Create(OpCodes.Callvirt, isRunning));
+    hook.Add(Instruction.Create(OpCodes.Brtrue, done));
+    var settings = module.GetType("Vintagestory.Client.NoObf.ClientSettings");
+    var instance = settings.Fields.Single(f => f.Name == "Inst");
+    var save = Find(module, manager, "OnNewFrame").Body.Instructions
+        .Select(i => i.Operand).OfType<MethodReference>()
+        .Single(m => m.DeclaringType.FullName == "Vintagestory.Common.SettingsBase" && m.Name == "Save");
+    hook.Add(Instruction.Create(OpCodes.Ldsfld, instance));
+    hook.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+    hook.Add(Instruction.Create(OpCodes.Callvirt, save));
+    hook.Add(Instruction.Create(OpCodes.Brfalse, done));
+    hook.Add(Instruction.Create(OpCodes.Call, notify));
+    InsertBefore(startMenu, done, hook.ToArray());
+}
+
+static void PatchAndroidMemoryPressure(ModuleDefinition module)
+{
+    const string settings = "Vintagestory.Client.NoObf.ClientSettings";
+    var update = Find(module, "Vintagestory.Client.NoObf.SystemCompressChunks", "OnFinalizeFrame");
+    var tick = update.Body.Instructions.Single(i => i.OpCode == OpCodes.Stfld &&
+        i.Operand is FieldReference { Name: "chunkCompressScanTimer" });
+    var take = MobileNative(update.DeclaringType, "vsmobile_take_view_reduction");
+    take.ReturnType = module.TypeSystem.Int32;
+    var next = tick.Next;
+    var drop = Instruction.Create(OpCodes.Pop);
+    var reduce = new VariableDefinition(module.TypeSystem.Int32);
+    var floor = new VariableDefinition(module.TypeSystem.Int32);
+    update.Body.Variables.Add(reduce);
+    update.Body.Variables.Add(floor);
+    var log = module.ImportReference(typeof(Console).GetMethod(nameof(Console.WriteLine), [typeof(string)])!);
+    var max = module.ImportReference(typeof(Math).GetMethod(nameof(Math.Max), [typeof(int), typeof(int)])!);
+    var readEnv = module.ImportReference(typeof(Environment).GetMethod(nameof(Environment.GetEnvironmentVariable), [typeof(string)])!);
+    var equal = module.ImportReference(typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)])!);
+    var minimum = Instruction.Create(OpCodes.Ldc_I4, 32);
+    var setFloor = Instruction.Create(OpCodes.Stloc, floor);
+    // Apply the normal setting and its watchers on the client thread, on the
+    // chunk maintenance tick. Only critical pressure can go below 64 on phones
+    // that have more than 4 GiB of RAM.
+    InsertBefore(update, next, Instruction.Create(OpCodes.Call, take), Instruction.Create(OpCodes.Stloc, reduce),
+        Instruction.Create(OpCodes.Ldloc, reduce), Instruction.Create(OpCodes.Brfalse, next),
+        Instruction.Create(OpCodes.Ldloc, reduce), Instruction.Create(OpCodes.Ldc_I4_2), Instruction.Create(OpCodes.Bge, minimum),
+        Instruction.Create(OpCodes.Ldstr, "VSMOBILE_LOW_RAM"), Instruction.Create(OpCodes.Call, readEnv),
+        Instruction.Create(OpCodes.Ldstr, "1"), Instruction.Create(OpCodes.Call, equal), Instruction.Create(OpCodes.Brtrue, minimum),
+        Instruction.Create(OpCodes.Ldc_I4, 64), Instruction.Create(OpCodes.Br, setFloor), minimum, setFloor,
+        Instruction.Create(OpCodes.Call, Find(module, settings, "get_ViewDistance")),
+        Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Ldloc, floor), Instruction.Create(OpCodes.Ble, drop),
+        Instruction.Create(OpCodes.Ldc_I4, 32), Instruction.Create(OpCodes.Sub), Instruction.Create(OpCodes.Ldloc, floor),
+        Instruction.Create(OpCodes.Call, max), Instruction.Create(OpCodes.Call, Find(module, settings, "set_ViewDistance")),
+        Instruction.Create(OpCodes.Ldstr, "Android reduced view distance under memory pressure."),
+        Instruction.Create(OpCodes.Call, log), Instruction.Create(OpCodes.Br, next), drop);
+}
+
+static void PatchChunkUploadBudget(ModuleDefinition module)
+{
+    const string manager = "Vintagestory.Client.NoObf.ChunkTesselatorManager";
+    var frame = Find(module, manager, "OnBeforeFrame");
+    ExpandBranches(frame);
+    var queue = frame.DeclaringType.Fields.Single(f => f.Name == "tessChunksQueue");
+    var dequeue = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "Dequeue" } && i.Previous.Operand == queue);
+    var nextChunk = dequeue.Previous.Previous;
+    var backEdge = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Blt && i.Operand == nextChunk);
+    var leave = backEdge.Next;
+    var sort = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "Sort" } && i.Previous.Operand == queue);
+    if (leave.OpCode != OpCodes.Leave || sort.Next.OpCode != OpCodes.Br)
+        throw new InvalidDataException("Unexpected regular chunk upload loop");
+    var singleChunkDelay = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Ldc_I4_S &&
+        i.Operand is (sbyte)10 && i.Next.OpCode == OpCodes.Bge);
+    singleChunkDelay.Operand = (sbyte)2;
+
+    var game = (FieldReference)frame.Body.Instructions[1].Operand;
+    var inWorldWatch = game.FieldType.Resolve().Fields.Single(f => f.Name == "InWorldStopwatch");
+    var isRunning = module.ImportReference(typeof(System.Diagnostics.Stopwatch)
+        .GetProperty(nameof(System.Diagnostics.Stopwatch.IsRunning))!.GetMethod!);
+    var timestamp = module.ImportReference(typeof(System.Diagnostics.Stopwatch)
+        .GetMethod(nameof(System.Diagnostics.Stopwatch.GetTimestamp), Type.EmptyTypes)!);
+    var frequency = module.ImportReference(typeof(System.Diagnostics.Stopwatch)
+        .GetField(nameof(System.Diagnostics.Stopwatch.Frequency))!);
+    var deadline = new VariableDefinition(module.TypeSystem.Int64);
+    frame.Body.Variables.Add(deadline);
+
+    var prepareQueue = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Ldftn &&
+        i.Operand is MethodReference m && m.Name.StartsWith("<OnBeforeFrame>")).Previous.Previous.Previous;
+    var budgeted = Instruction.Create(OpCodes.Call, timestamp);
+    var store = Instruction.Create(OpCodes.Stloc, deadline);
+    // Keep startup and the priority queue at their original rates. The regular
+    // queue always processes its first available entry, even after a slow sort.
+    InsertBefore(frame, prepareQueue,
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, game),
+        Instruction.Create(OpCodes.Ldfld, inWorldWatch), Instruction.Create(OpCodes.Callvirt, isRunning),
+        Instruction.Create(OpCodes.Brtrue, budgeted), Instruction.Create(OpCodes.Ldc_I8, 0L),
+        Instruction.Create(OpCodes.Br, store), budgeted, Instruction.Create(OpCodes.Ldsfld, frequency),
+        Instruction.Create(OpCodes.Ldc_I8, 3L), Instruction.Create(OpCodes.Mul),
+        Instruction.Create(OpCodes.Ldc_I8, 1000L), Instruction.Create(OpCodes.Div),
+        Instruction.Create(OpCodes.Add), store);
+    backEdge.OpCode = OpCodes.Bge;
+    backEdge.Operand = leave;
+    InsertBefore(frame, leave, Instruction.Create(OpCodes.Ldloc, deadline), Instruction.Create(OpCodes.Brfalse, nextChunk),
+        Instruction.Create(OpCodes.Call, timestamp), Instruction.Create(OpCodes.Ldloc, deadline),
+        Instruction.Create(OpCodes.Blt, nextChunk));
+}
+
+static void PatchNearbyChunkPriority(ModuleDefinition module)
+{
+    var recalc = Find(module, "Vintagestory.Client.NoObf.TesselatedChunk", "RecalcPriority");
+    var original = recalc.Body.Instructions[0];
+    var priority = recalc.DeclaringType.Fields.Single(f => f.Name == "priority");
+    var entity = recalc.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().First(m => m.Name == "get_Entity");
+    var position = recalc.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().First(m => m.Name == "get_Pos");
+    var positionType = position.ReturnType.Resolve();
+    var abs = module.ImportReference(typeof(Math).GetMethod(nameof(Math.Abs), [typeof(int)])!);
+    var distant = Instruction.Create(OpCodes.Pop);
+    var prepare = new List<Instruction> { Instruction.Create(OpCodes.Ldarg_0) };
+
+    foreach (var (origin, coordinate) in new[] {
+        ("positionX", "get_XInt"), ("positionYAndDimension", "get_InternalY"), ("positionZ", "get_ZInt")
+    })
+    {
+        prepare.Add(Instruction.Create(OpCodes.Ldarg_0));
+        prepare.Add(Instruction.Create(OpCodes.Ldfld, recalc.DeclaringType.Fields.Single(f => f.Name == origin)));
+        prepare.Add(Instruction.Create(OpCodes.Ldc_I4_5));
+        prepare.Add(Instruction.Create(OpCodes.Shr));
+        prepare.Add(Instruction.Create(OpCodes.Ldarg_1));
+        prepare.Add(Instruction.Create(OpCodes.Callvirt, entity));
+        prepare.Add(Instruction.Create(OpCodes.Callvirt, position));
+        prepare.Add(Instruction.Create(OpCodes.Callvirt, module.ImportReference(positionType.Methods.Single(m => m.Name == coordinate))));
+        if (coordinate == "get_InternalY") prepare.Add(Instruction.Create(OpCodes.Conv_I4));
+        prepare.Add(Instruction.Create(OpCodes.Ldc_I4_5));
+        prepare.Add(Instruction.Create(OpCodes.Shr));
+        prepare.Add(Instruction.Create(OpCodes.Sub));
+        prepare.Add(Instruction.Create(OpCodes.Call, abs));
+    }
+    // The queue sorts lowest first. Nearby chunks use distance in chunk units
+    // regardless of the direction the camera was facing when they arrived.
+    prepare.AddRange([
+        Instruction.Create(OpCodes.Add), Instruction.Create(OpCodes.Add), Instruction.Create(OpCodes.Dup),
+        Instruction.Create(OpCodes.Ldc_I4_3), Instruction.Create(OpCodes.Bgt, distant),
+        Instruction.Create(OpCodes.Ldc_I4, -100_000_000), Instruction.Create(OpCodes.Add),
+        Instruction.Create(OpCodes.Stfld, priority), Instruction.Create(OpCodes.Ret),
+        distant, Instruction.Create(OpCodes.Pop)
+    ]);
+    InsertBefore(recalc, original, prepare.ToArray());
 }
 
 static void PatchMusicQueue(ModuleDefinition module)
@@ -782,7 +978,6 @@ static void PatchLowMemoryCaches(ModuleDefinition module, FieldReference minimum
     // Use the game's lazy loading and smaller caches without changing saved
     // graphics settings or enabling its periodic forced GC on the render thread.
     foreach (var method in new[] {
-        Find(module, "Vintagestory.Client.ScreenManager", "LoadSoundsSlow"),
         Find(module, "Vintagestory.Client.LoadedSoundNative", "Dispose"),
         Find(module, "Vintagestory.Client.NoObf.ShapeTesselatorManager", "LoadDone"),
         Find(module, "Vintagestory.Client.NoObf.SystemRenderParticles", ".ctor")
@@ -791,6 +986,13 @@ static void PatchLowMemoryCaches(ModuleDefinition module, FieldReference minimum
         var call = method.Body.Instructions.Single(i => IsCall(i, settings, "get_OptimizeRamMode"));
         call.Operand = cacheMode;
     }
+
+    // Load ambience and weather during startup as usual. Decode the remaining
+    // effects on first use, retaining the normal reuse policy on larger phones.
+    var sounds = Find(module, "Vintagestory.Client.ScreenManager", "LoadSoundsSlow");
+    var soundMode = sounds.Body.Instructions.Single(i => IsCall(i, settings, "get_OptimizeRamMode"));
+    soundMode.OpCode = OpCodes.Ldc_I4_2;
+    soundMode.Operand = null;
 }
 
 static void PatchTouchCamera(ModuleDefinition module)

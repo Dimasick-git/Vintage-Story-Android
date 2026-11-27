@@ -15,6 +15,9 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Debug;
+import android.os.Process;
+import android.os.SystemClock;
 import android.view.Display;
 import android.view.LayoutInflater;
 import android.view.SurfaceView;
@@ -27,6 +30,10 @@ import androidx.annotation.RequiresApi;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import git.artdeell.dnbootstrap.assets.AppDirs;
 import git.artdeell.dnbootstrap.glfw.GLFW;
@@ -51,6 +58,16 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     private View layoutEditor;
 
     private static boolean isRunning = false;
+    private static int closedWorlds;
+    private boolean restarting;
+    private final ScheduledExecutorService memoryWorker = Executors.newSingleThreadScheduledExecutor(
+            work -> new Thread(work, "Game memory monitor"));
+    private final Debug.MemoryInfo gameMemory = new Debug.MemoryInfo();
+    private ScheduledFuture<?> memoryChecks;
+    private volatile long memoryLimitKiB = 4800L * 1024;
+    private volatile long emergencyLimitKiB = 5500L * 1024;
+    private long nextTrim;
+    private long nextEmergencySave;
 
     @SuppressLint("ClickableViewAccessibility")
     @Override
@@ -87,6 +104,11 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(memory);
+        if (memory.totalMem > 0) {
+            long deviceKiB = memory.totalMem / 1024;
+            memoryLimitKiB = Math.min(4800L * 1024, deviceKiB * 3 / 4);
+            emergencyLimitKiB = Math.min(5500L * 1024, deviceKiB * 9 / 10);
+        }
         try {
             Os.setenv("VSMOBILE_WIDTH", Integer.toString(size.x), true);
             Os.setenv("VSMOBILE_HEIGHT", Integer.toString(size.y), true);
@@ -130,15 +152,60 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         }
     }
 
+    public void onGameWorldClosed() {
+        if (++closedWorlds >= 2) {
+            restartInMenu();
+            return;
+        }
+        memoryWorker.execute(() -> {
+            long pssKiB = Debug.getPss();
+            if (pssKiB >= 3L * 1024 * 1024) runOnUiThread(this::restartInMenu);
+        });
+    }
+
+    private void checkGameMemory() {
+        if (!isWorldRunning()) return;
+        long now = SystemClock.elapsedRealtime();
+        Debug.getMemoryInfo(gameMemory);
+        long pssKiB = gameMemory.getTotalPss();
+        boolean trim = pssKiB >= memoryLimitKiB && now >= nextTrim;
+        boolean save = pssKiB >= emergencyLimitKiB && now >= nextEmergencySave;
+        if (!trim && !save) return;
+        if (trim) nextTrim = now + 30_000;
+        if (save) nextEmergencySave = now + 120_000;
+        android.util.Log.i("VintageStory", "Game memory pressure: " + pssKiB + " KiB PSS");
+        requestMemoryRelief(trim, save);
+    }
+
+    private void restartInMenu() {
+        if (restarting || isFinishing() || !hasWindowFocus() || !controlLayout.isInMenu()) return;
+        restarting = true;
+        startActivity(new Intent(this, WorldRestartActivity.class)
+                .putExtra(WorldRestartActivity.PREVIOUS_PID, Process.myPid()));
+    }
+
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
     private void registerOnBackInvoked() {
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(PRIORITY_DEFAULT, this::onBackPressed);
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        memoryChecks = memoryWorker.scheduleWithFixedDelay(this::checkGameMemory, 8, 8, TimeUnit.SECONDS);
+    }
+
+    @Override
     protected void onPause() {
+        if (memoryChecks != null) memoryChecks.cancel(false);
         requestBackgroundSave();
         super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        memoryWorker.shutdownNow();
+        super.onDestroy();
     }
 
     @Override
@@ -190,5 +257,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
 
     public static native int runDotnet(String dotnetRoot, String vsDir, String logPath, String entry);
     private static native void requestBackgroundSave();
+    private static native boolean isWorldRunning();
+    private static native void requestMemoryRelief(boolean trim, boolean save);
     public static native void updateDisplayProperties(int width, int height, int display_hz);
 }

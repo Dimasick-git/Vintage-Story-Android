@@ -56,8 +56,8 @@ public static class LocalLan
         if (!LocalProfiles.IsHorizon) socket.DualMode = value;
     }
     public static string ConfirmText(string original) => !LocalProfiles.IsActive ? original : Text(
-        "Открыть мир для локальных профилей в одной сети Wi-Fi? Проверка аккаунта для этой LAN-сессии отключена. Пароль мира, блокировки и ограничения игроков сохраняются. На втором устройстве добавьте IPv4 хоста в разделе сетевой игры.",
-        "Open this world to local profiles on the same Wi-Fi network? Account verification is off for this LAN session. World passwords, bans and player limits remain. Enter the host's IPv4 address in Multiplayer on the other device.");
+        "Открыть мир для локальных профилей в одной сети? Проверка аккаунта для этой LAN-сессии отключена. Пароль мира, блокировки и ограничения игроков сохраняются. На другом устройстве откройте сетевую игру и выберите этот мир в списке.",
+        "Open this world to local profiles on the same network? Account verification is off for this LAN session. World passwords, bans and player limits remain. On the other device, open Multiplayer and select this world from the list.");
     public static string InternetNotice() => Text("Локальный профиль работает только в LAN. Интернет-публикация и UPnP недоступны. Для внешних серверов перезапустите игру и выберите FPlay. Подтверждение оставит мир открытым только для LAN.",
         "Local profiles support LAN only. Internet publishing and UPnP are unavailable. Restart and choose FPlay for public servers. Confirm keeps this world open for LAN only.");
     public static string Text(string ru, string en) => Lang.CurrentLocale?.StartsWith("ru", StringComparison.OrdinalIgnoreCase) == true ? ru : en;
