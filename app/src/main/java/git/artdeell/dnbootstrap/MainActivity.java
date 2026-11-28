@@ -230,14 +230,11 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         controlLayoutParent.removeView(controlLayout);
         layoutEditor = LayoutInflater.from(this).inflate(R.layout.controls_editor, controlLayoutParent, false);
         ControlEditorLayout editorLayout = layoutEditor.findViewById(R.id.control_layout_editor);
-        editorLayout.setPadding(controlLayout.getPaddingLeft(), controlLayout.getPaddingTop(),
-                controlLayout.getPaddingRight(), controlLayout.getPaddingBottom());
         editorLayout.load(current);
         layoutEditor.findViewById(R.id.editor_settings_button).setOnClickListener(v -> editorLayout.showLayoutSettings());
         layoutEditor.findViewById(R.id.editor_add_button).setOnClickListener(v -> editorLayout.addButton());
         layoutEditor.findViewById(R.id.editor_done_button).setOnClickListener(v -> exitLayoutEditor());
         controlLayoutParent.addView(layoutEditor);
-        layoutEditor.requestApplyInsets();
     }
 
     @Override
@@ -250,7 +247,6 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         editorParent.removeView(layoutEditor);
         controlLayout.load(saved);
         editorParent.addView(controlLayout);
-        controlLayout.requestApplyInsets();
         layoutEditor = null;
     }
 

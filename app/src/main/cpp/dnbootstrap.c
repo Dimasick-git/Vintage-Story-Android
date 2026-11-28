@@ -111,6 +111,13 @@ JNIEXPORT int vsmobile_worker_idle_delay(int milliseconds) {
     return can_park_renderer() && milliseconds < 40 ? 40 : milliseconds;
 }
 
+JNIEXPORT void vsmobile_wait_for_client_work(void) {
+    if (!atomic_load(&app_backgrounded)) return;
+    pthread_mutex_lock(&foreground_lock);
+    while (atomic_load(&app_backgrounded)) pthread_cond_wait(&foreground_changed, &foreground_lock);
+    pthread_mutex_unlock(&foreground_lock);
+}
+
 JNIEXPORT int vsmobile_wait_for_foreground(void) {
     if (!can_park_renderer()) return 0;
 

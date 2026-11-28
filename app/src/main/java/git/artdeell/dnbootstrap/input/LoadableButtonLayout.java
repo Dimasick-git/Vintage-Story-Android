@@ -2,9 +2,6 @@ package git.artdeell.dnbootstrap.input;
 
 import android.content.Context;
 import android.content.res.TypedArray;
-import android.os.Build;
-import android.view.DisplayCutout;
-import android.view.WindowInsets;
 import android.util.AttributeSet;
 import android.util.AtomicFile;
 import android.util.Log;
@@ -219,10 +216,10 @@ public class LoadableButtonLayout extends ViewGroup {
             throw new RuntimeException("Child measure must return same dimensions");
 
         int childLeft = Math.max(paddingLeft, Math.min(computeChildLeft(w, layoutParams),
-                paddingLeft + w * gridPitch - childWidth));
+                getWidth() - getPaddingRight() - childWidth));
 
         int childTop = Math.max(paddingTop, Math.min(computeChildTop(h, layoutParams),
-                paddingTop + h * gridPitch - childHeight));
+                getHeight() - getPaddingBottom() - childHeight));
 
         child.layout(childLeft, childTop, childLeft + childWidth, childTop + childHeight);
     }
@@ -234,8 +231,7 @@ public class LoadableButtonLayout extends ViewGroup {
                 childLeft = layoutParams.offsetHorizontal * gridPitch;
                 break;
             case LayoutParams.ALIGNMENT_RIGHT:
-                childLeft = (w - layoutParams.offsetHorizontal - layoutParams.width) * gridPitch;
-                break;
+                return getWidth() - getPaddingRight() - (layoutParams.offsetHorizontal + layoutParams.width) * gridPitch;
             case LayoutParams.ALIGNMENT_CENTER:
                 childLeft = (w / 2 + layoutParams.offsetHorizontal) * gridPitch;
                 break;
@@ -254,8 +250,7 @@ public class LoadableButtonLayout extends ViewGroup {
                 childTop = layoutParams.offsetVertical * gridPitch;
                 break;
             case LayoutParams.ALIGNMENT_BOTTOM:
-                childTop = (h - layoutParams.offsetVertical - layoutParams.height) * gridPitch;
-                break;
+                return getHeight() - getPaddingBottom() - (layoutParams.offsetVertical + layoutParams.height) * gridPitch;
             case LayoutParams.ALIGNMENT_CENTER:
                 childTop = (h / 2 + layoutParams.offsetVertical) * gridPitch;
                 break;
@@ -283,26 +278,12 @@ public class LoadableButtonLayout extends ViewGroup {
     }
 
     @Override
-    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            DisplayCutout cutout = insets.getDisplayCutout();
-            if (cutout != null) {
-                setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
-                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
-            } else {
-                setPadding(0, 0, 0, 0);
-            }
-        }
-        return insets;
-    }
-
-    @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         movementPad.layout(this);
         int w = Math.max(0, r - l - getPaddingLeft() - getPaddingRight());
         int h = Math.max(0, b - t - getPaddingTop() - getPaddingBottom());
-        paddingLeft = getPaddingLeft() + (w % gridPitch) / 2;
-        paddingTop = getPaddingTop() + (h % gridPitch) / 2;
+        paddingLeft = getPaddingLeft();
+        paddingTop = getPaddingTop();
         int wScaled = w / gridPitch;
         int hScaled = h / gridPitch;
         invalidate();

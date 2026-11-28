@@ -143,6 +143,13 @@ public class ControlEditorLayout extends LoadableButtonLayout {
         return Math.max(0, Math.min(val, max));
     }
 
+    private int snapPosition(float value, int start, int end, int viewSize) {
+        int last = Math.max(start, end - viewSize);
+        int snapped = start + Math.round((value - start) / gridPitch) * gridPitch;
+        if (value >= last - gridPitch * 0.5f) return last;
+        return Math.max(start, Math.min(snapped, last));
+    }
+
     private void showEditorDialog(View target) {
         if(editorDialog != null) editorDialog.hide();
         if(!(target instanceof LayoutEditable)) return;
@@ -224,10 +231,8 @@ public class ControlEditorLayout extends LoadableButtonLayout {
                 case MotionEvent.ACTION_MOVE: {
                     float newX = motionEvent.getRawX() - downX;
                     float newY = motionEvent.getRawY() - downY;
-                    int newGridX = clampPos((int)(newX / gridPitch), gridWidth - layoutParams.width);
-                    int newGridY = clampPos((int)(newY / gridPitch), gridHeight - layoutParams.height);
-                    view.setX(newGridX * gridPitch);
-                    view.setY(newGridY * gridPitch);
+                    view.setX(snapPosition(newX, paddingLeft, getWidth() - getPaddingRight(), view.getWidth()));
+                    view.setY(snapPosition(newY, paddingTop, getHeight() - getPaddingBottom(), view.getHeight()));
                 } break;
                 case MotionEvent.ACTION_UP: {
                     float lastRawX = motionEvent.getRawX();
@@ -307,21 +312,21 @@ public class ControlEditorLayout extends LoadableButtonLayout {
             edgeRect.set(getBounds());
             edgeRect.left += paddingLeft;
             edgeRect.top += paddingTop;
-            int columns = Math.max(0, (edgeRect.right - paddingLeft - getPaddingRight()) / gridPitch);
-            int rows = Math.max(0, (edgeRect.bottom - paddingTop - getPaddingBottom()) / gridPitch);
-            edgeRect.right = edgeRect.left + columns * gridPitch;
-            edgeRect.bottom = edgeRect.top + rows * gridPitch;
-            int lineCount = Math.max(0, columns - 1) + Math.max(0, rows - 1);
+            edgeRect.right -= getPaddingRight();
+            edgeRect.bottom -= getPaddingBottom();
+            int columns = Math.max(0, (edgeRect.width() - 1) / gridPitch);
+            int rows = Math.max(0, (edgeRect.height() - 1) / gridPitch);
+            int lineCount = columns + rows;
             if (gridLines.length != lineCount * 4) gridLines = new float[lineCount * 4];
             int index = 0;
-            for (int column = 1; column < columns; column++) {
+            for (int column = 1; column <= columns; column++) {
                 int x = edgeRect.left + column * gridPitch;
                 gridLines[index++] = x;
                 gridLines[index++] = edgeRect.top;
                 gridLines[index++] = x;
                 gridLines[index++] = edgeRect.bottom;
             }
-            for (int row = 1; row < rows; row++) {
+            for (int row = 1; row <= rows; row++) {
                 int y = edgeRect.top + row * gridPitch;
                 gridLines[index++] = edgeRect.left;
                 gridLines[index++] = y;

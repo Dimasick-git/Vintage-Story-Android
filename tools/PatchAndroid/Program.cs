@@ -153,6 +153,7 @@ Patch("VintagestoryLib.dll", module =>
     PatchWorldReturn(module);
     PatchBackgroundSave(module);
     PatchAndroidBackgroundPause(module);
+    PatchCreativeSearch(module);
     SkipDisabledServerProfiling(module);
     PatchTouchCamera(module);
     PatchTouchCrouch(module);
@@ -271,6 +272,7 @@ ReplaceShaderRange("assets/game/shaders/final.fsh", "\t// Sepia", "\tcolor.rgb =
 """ + "\n", readStaged: true);
 
 Patch("Mods/VSEssentials.dll", PatchMinimapTouch);
+Patch("Mods/VSSurvivalMod.dll", PatchHandbookWork);
 
 Patch("Lib/OpenTK.Windowing.GraphicsLibraryFramework.dll", module =>
 {
@@ -2104,6 +2106,72 @@ static void PatchAndroidBackgroundPause(ModuleDefinition module)
         }
         InsertBefore(process, sleep, Instruction.Create(OpCodes.Call, idle));
     }
+}
+
+static void PatchCreativeSearch(ModuleDefinition module)
+{
+    var build = Find(module, "Vintagestory.Common.CreativeTab", "CreateSearchCache");
+    var count = (MethodReference)build.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "get_Count" }).Operand;
+    var inventory = build.DeclaringType.Methods.Single(m => m.Name == "get_Inventory");
+    var dictionaries = build.Body.Instructions.Where(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference { DeclaringType.Name: "Dictionary`2", Parameters.Count: 0 }).ToArray();
+    if (dictionaries.Length != 2) throw new InvalidDataException("Unexpected creative search caches");
+    var capacity = new VariableDefinition(module.TypeSystem.Int32);
+    build.Body.Variables.Add(capacity);
+    InsertBefore(build, build.Body.Instructions[0], Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Call, inventory), Instruction.Create(OpCodes.Callvirt, count),
+        Instruction.Create(OpCodes.Stloc, capacity));
+    foreach (var create in dictionaries)
+    {
+        var original = (MethodReference)create.Operand;
+        var constructor = new MethodReference(".ctor", module.TypeSystem.Void, original.DeclaringType) { HasThis = true };
+        constructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        InsertBefore(build, create, Instruction.Create(OpCodes.Ldloc, capacity));
+        create.Operand = constructor;
+    }
+
+    var disposed = build.Body.Instructions.Single(i => i.Operand is FieldReference { Name: "disposed" });
+    var loop = disposed.Previous.Previous.Previous;
+    if (loop.OpCode != OpCodes.Ldarg_1) throw new InvalidDataException("Unexpected creative cache loop");
+    var wait = Instruction.Create(OpCodes.Call, MobileNative(build.DeclaringType, "vsmobile_wait_for_client_work"));
+    Retarget(build, loop, wait);
+    InsertBefore(build, loop, wait);
+}
+
+static void PatchHandbookWork(ModuleDefinition module)
+{
+    foreach (string type in new[] {
+        "Vintagestory.GameContent.ModSystemSurvivalHandbook", "Vintagestory.GameContent.ModSystemCommandHandbook"})
+    {
+        var create = Find(module, type, "onCreatePagesAsync");
+        var wait = MobileNative(create.DeclaringType, "vsmobile_wait_for_client_work");
+        var shutdownChecks = create.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+            i.Operand is MethodReference { Name: "get_IsShuttingDown" }).ToArray();
+        if (shutdownChecks.Length < 2) throw new InvalidDataException("Unexpected handbook build loops");
+        foreach (var check in shutdownChecks)
+        {
+            var boundary = check.Previous.Previous;
+            if (boundary.OpCode != OpCodes.Ldarg_0) throw new InvalidDataException("Unexpected handbook shutdown check");
+            var checkpoint = Instruction.Create(OpCodes.Call, wait);
+            Retarget(create, boundary, checkpoint);
+            InsertBefore(create, boundary, checkpoint);
+        }
+    }
+
+    var pages = Find(module, "Vintagestory.GameContent.GuiDialogHandbook", "LoadPages_Async");
+    var allPages = pages.DeclaringType.Fields.Single(f => f.Name == "allHandbookPages");
+    var index = pages.DeclaringType.Fields.Single(f => f.Name == "pageNumberByPageCode");
+    var getCount = (MethodReference)pages.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "get_Count" }).Operand;
+    var appended = pages.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "AddRange" });
+    var reserve = new MethodReference("EnsureCapacity", module.TypeSystem.Int32, index.FieldType) { HasThis = true };
+    reserve.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+    InsertBefore(pages, appended.Next, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, index),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, allPages),
+        Instruction.Create(OpCodes.Callvirt, getCount), Instruction.Create(OpCodes.Callvirt, reserve),
+        Instruction.Create(OpCodes.Pop));
 }
 
 static void SkipDisabledServerProfiling(ModuleDefinition module)
