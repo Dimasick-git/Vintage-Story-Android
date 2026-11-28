@@ -1,3 +1,32 @@
+--- a/ltw/src/main/tinywrapper/egl.c
++++ b/ltw/src/main/tinywrapper/egl.c
+@@ -153,6 +153,7 @@
+     if(strstr(extensions, "GL_EXT_buffer_storage")) context->buffer_storage = true;
+     if(strstr(extensions, "GL_EXT_texture_buffer")) context->buffer_texture_ext = true;
+     if(strstr(extensions, "GL_EXT_multi_draw_indirect")) context->multidraw_indirect = true;
++    init_multi_draw(context, extensions);
+ 
+     // EXT_disjoint_timer_query provides accurate int64 timer queries
+     // on Core Profile it's ARB_timer_query instead
+--- a/ltw/src/main/tinywrapper/egl.h
++++ b/ltw/src/main/tinywrapper/egl.h
+@@ -78,6 +78,8 @@
+     GLint shader_version;
+     basevertex_renderer_t basevertex;
+     PFNGLDRAWELEMENTSBASEVERTEXPROC drawelementsbasevertex;
++    PFNGLMULTIDRAWARRAYSEXTPROC multi_draw_arrays;
++    PFNGLMULTIDRAWELEMENTSEXTPROC multi_draw_elements;
+     blending_functions_t blending;
+     GLuint multidraw_element_buffer;
+     framebuffer_copier_t framebuffer_copier;
+@@ -100,6 +102,7 @@
+ 
+ extern thread_local context_t *current_context;
+ extern void init_egl();
++extern void init_multi_draw(context_t *context, const char *extensions);
+ extern GLenum get_textarget_query_param(GLenum target);
+ 
+ #endif //POJAVLAUNCHER_EGL_H
 --- a/ltw/src/main/tinywrapper/framebuffer.c
 +++ b/ltw/src/main/tinywrapper/framebuffer.c
 @@ -67,33 +67,18 @@
@@ -276,7 +305,49 @@
  
 --- a/ltw/src/main/tinywrapper/multidraw.c
 +++ b/ltw/src/main/tinywrapper/multidraw.c
-@@ -17,30 +17,12 @@
+@@ -6,41 +6,53 @@
+ 
+ #include <proc.h>
+ #include <egl.h>
+-#include "basevertex.h"
+-void glMultiDrawArrays( GLenum mode, GLint *first, GLsizei *count, GLsizei primcount )
++#include <string.h>
++
++static bool has_extension(const char *extensions, const char *name)
+ {
+-    // We'd need to merge each buffer attached to the VBO to properly achieve this. Nuh-uh. Aint no way im doin allat
+-    if(!current_context) return;
+-    for (int i = 0; i < primcount; i++) {
++    const size_t length = strlen(name);
++    for (const char *match = strstr(extensions, name); match; match = strstr(match + length, name)) {
++        if ((match == extensions || match[-1] == ' ') && (match[length] == 0 || match[length] == ' '))
++            return true;
++    }
++    return false;
++}
++
++void init_multi_draw(context_t *context, const char *extensions)
++{
++    if (has_extension(extensions, "GL_ANGLE_multi_draw")) {
++        context->multi_draw_arrays = (PFNGLMULTIDRAWARRAYSEXTPROC)host_eglGetProcAddress("glMultiDrawArraysANGLE");
++        context->multi_draw_elements = (PFNGLMULTIDRAWELEMENTSEXTPROC)host_eglGetProcAddress("glMultiDrawElementsANGLE");
++    }
++    if (has_extension(extensions, "GL_EXT_multi_draw_arrays")) {
++        if (!context->multi_draw_arrays) context->multi_draw_arrays = es3_functions.glMultiDrawArraysEXT;
++        if (!context->multi_draw_elements) context->multi_draw_elements = es3_functions.glMultiDrawElementsEXT;
++    }
++}
++
++void glMultiDrawArrays(GLenum mode, GLint *first, GLsizei *count, GLsizei primcount)
++{
++    if (!current_context) return;
++    if (primcount > 1 && current_context->multi_draw_arrays) {
++        current_context->multi_draw_arrays(mode, first, count, primcount);
++        return;
++    }
++    for (GLsizei i = 0; i < primcount; i++) {
+         if (count[i] > 0)
+             es3_functions.glDrawArrays(mode, first[i], count[i]);
      }
  }
  
@@ -290,6 +361,10 @@
 -    es3_functions.glBindBuffer(GL_COPY_WRITE_BUFFER, current_context->multidraw_element_buffer);
 -    GLsizei total = 0, offset = 0, typebytes = type_bytes(type);
 +    if (!current_context) return;
++    if (primcount > 1 && current_context->multi_draw_elements) {
++        current_context->multi_draw_elements(mode, count, type, indices, primcount);
++        return;
++    }
      for (GLsizei i = 0; i < primcount; i++) {
 -        total += count[i];
 +        if (count[i] > 0)

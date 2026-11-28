@@ -25,6 +25,10 @@ public final class BundledGameUpdate {
         "Lib/VintageHorizonProfiles.dll",
         "Mods/VSEssentials.dll",
         "assets/game/shaders/celestialobject.vsh",
+        "assets/game/shaders/chunkliquid.fsh",
+        "assets/game/shaders/chunkliquid.vsh",
+        "assets/game/shaders/final.fsh",
+        "assets/game/shaders/transparentcompose.fsh",
         "assets/survival/shaders/rift.vsh",
         "VintageAndroidHost.dll"
     };

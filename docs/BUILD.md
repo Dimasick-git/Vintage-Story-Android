@@ -22,7 +22,7 @@ foreach ($name in @('assets', 'Lib', 'Mods', 'Eto.dll', 'Vintagestory.dll',
     Copy-Item -LiteralPath (Join-Path $game $name) -Destination $stage -Recurse
 }
 
-dotnet build tools/PatchAndroid "-p:CecilPath=$cecil" -o "$work/patch-android"
+dotnet build tools/PatchAndroid -c Release "-p:CecilPath=$cecil" -o "$work/patch-android"
 dotnet "$work/patch-android/PatchAndroid.dll" $game $stage
 ```
 
@@ -52,7 +52,7 @@ foreach ($name in @('VintageAndroidHost.dll', 'VintageAndroidHost.deps.json',
 
 ## Нативные библиотеки и APK
 
-Для конфигурации 0.8.3 применяется [патч LTW](../tools/PatchAndroid/ltw-abd4672c6a-world.patch) к ревизии `abd4672c6a`. В каталоге исходников LTW примените патч через `git apply` и соберите `libltw.so` для `arm64-v8a`.
+В каталоге LTW на ревизии `abd4672c6a` примените [патч LTW](../tools/PatchAndroid/ltw-abd4672c6a-world.patch) через `git apply` и соберите `libltw.so` для `arm64-v8a`.
 
 Команда `./gradlew :app:mergeDebugNativeLibs` без `vsAndroidNativeLibs` собирает библиотеки Android-загрузчика и GLFW. Для итогового APK подготовьте `native-libs/arm64-v8a/` со следующими файлами:
 
