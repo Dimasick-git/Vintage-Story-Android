@@ -2574,20 +2574,71 @@ static void PatchLiveLanguage(ModuleDefinition module)
     setUiLanguage.Attributes = (setUiLanguage.Attributes & ~Mono.Cecil.MethodAttributes.MemberAccessMask)
         | Mono.Cecil.MethodAttributes.Assembly;
     var getLanguage = Find(module, "Vintagestory.Client.NoObf.ClientSettings", "get_Language");
+    var settings = getLanguage.DeclaringType.Fields.Single(f => f.Name == "Inst");
+    var save = change.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
+        .Single(m => m.DeclaringType.FullName == "Vintagestory.Common.SettingsBase" && m.Name == "Save");
     var equals = module.ImportReference(typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)])!);
     var enqueue = Find(module, screenType, "EnqueueMainThreadTask");
     var constructor = module.ImportReference(typeof(Action).GetConstructor([typeof(object), typeof(nint)])!);
 
-    var refresh = new MethodDefinition("RefreshAndroidLanguageOptions",
-        Mono.Cecil.MethodAttributes.Private, module.TypeSystem.Void);
-    owner.Methods.Add(refresh);
-    var il = refresh.Body.GetILProcessor();
+    var showInterface = new MethodDefinition("ShowAndroidLanguageOptions",
+        Mono.Cecil.MethodAttributes.Assembly, module.TypeSystem.Void);
+    owner.Methods.Add(showInterface);
+    var il = showInterface.Body.GetILProcessor();
     il.Emit(OpCodes.Ldarg_0);
     il.Emit(OpCodes.Call, getLocale);
     il.Emit(OpCodes.Stfld, lang);
     il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Call, Find(module, settingsType, "updateButtonBounds"));
+    il.Emit(OpCodes.Ldarg_0);
     il.Emit(OpCodes.Ldc_I4_1);
     il.Emit(OpCodes.Call, Find(module, settingsType, "OnInterfaceOptions"));
+    il.Emit(OpCodes.Ret);
+
+    var menuSettings = module.GetType("Vintagestory.Client.NoObf.GuiScreenSettings");
+    var currentScreen = module.GetType(screenType).Fields.Single(f => f.Name == "CurrentScreen");
+    var screenManager = menuSettings.BaseType.Resolve().Fields.Single(f => f.Name == "ScreenManager");
+    var menu = menuSettings.Fields.Single(f => f.Name == "gameSettingsMenu");
+    var reopen = new MethodDefinition("ReloadAndroidMenuLanguage", Mono.Cecil.MethodAttributes.Assembly, module.TypeSystem.Void);
+    menuSettings.Methods.Add(reopen);
+    il = reopen.Body.GetILProcessor();
+    var done = Instruction.Create(OpCodes.Ret);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, screenManager);
+    il.Emit(OpCodes.Ldfld, currentScreen);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Bne_Un, done);
+    // Reuse the game's normal menu reset so cached screens and sidebar labels
+    // are disposed together. Reopen settings on the same page.
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, screenManager);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Callvirt, Find(module, screenType, "StartMainMenu"));
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Ldtoken, menuSettings);
+    il.Emit(OpCodes.Call, module.ImportReference(typeof(Type).GetMethod(nameof(Type.GetTypeFromHandle))!));
+    il.Emit(OpCodes.Callvirt, Find(module, screenType, "LoadAndCacheScreen"));
+    il.Emit(OpCodes.Ldfld, currentScreen);
+    il.Emit(OpCodes.Castclass, menuSettings);
+    il.Emit(OpCodes.Ldfld, menu);
+    il.Emit(OpCodes.Callvirt, showInterface);
+    il.Append(done);
+
+    var refresh = new MethodDefinition("RefreshAndroidLanguageOptions",
+        Mono.Cecil.MethodAttributes.Private, module.TypeSystem.Void);
+    owner.Methods.Add(refresh);
+    il = refresh.Body.GetILProcessor();
+    var refreshInWorld = Instruction.Create(OpCodes.Pop);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, owner.Fields.Single(f => f.Name == "handler"));
+    il.Emit(OpCodes.Isinst, menuSettings);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Brfalse, refreshInWorld);
+    il.Emit(OpCodes.Callvirt, reopen);
+    il.Emit(OpCodes.Ret);
+    il.Append(refreshInWorld);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Call, showInterface);
     il.Emit(OpCodes.Ret);
 
     // Recompose after the native dropdown finishes dispatching its selection.
@@ -2599,6 +2650,8 @@ static void PatchLiveLanguage(ModuleDefinition module)
         Instruction.Create(OpCodes.Call, equals), Instruction.Create(OpCodes.Brtrue, exit),
         Instruction.Create(OpCodes.Call, getLanguage), Instruction.Create(OpCodes.Call, changeLocale),
         Instruction.Create(OpCodes.Call, getLocale), Instruction.Create(OpCodes.Call, setUiLanguage),
+        Instruction.Create(OpCodes.Ldsfld, settings), Instruction.Create(OpCodes.Ldc_I4_1),
+        Instruction.Create(OpCodes.Callvirt, save), Instruction.Create(OpCodes.Pop),
         Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldftn, refresh),
         Instruction.Create(OpCodes.Newobj, constructor), Instruction.Create(OpCodes.Call, enqueue));
 

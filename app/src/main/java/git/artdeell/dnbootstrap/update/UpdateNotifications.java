@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 
 import git.artdeell.dnbootstrap.MainActivity;
@@ -70,6 +71,7 @@ final class UpdateNotifications {
         PendingIntent tap = PendingIntent.getActivity(context, NOTIFICATION_ID, launch, PendingIntent.FLAG_IMMUTABLE);
         manager.notify(NOTIFICATION_ID, notification
                 .setSmallIcon(R.drawable.ic_update_available)
+                .setLargeIcon(BitmapFactory.decodeResource(context.getResources(), R.mipmap.ic_vintage_story_art))
                 .setContentTitle(context.getText(R.string.update_notification_title))
                 .setContentText(context.getString(R.string.update_notification_message, update.version))
                 .setContentIntent(tap)

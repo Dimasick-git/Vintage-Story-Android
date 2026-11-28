@@ -10,6 +10,7 @@
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_vintage_story"
+        android:roundIcon="@mipmap/ic_vintage_story"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
         android:manageSpaceActivity=".ManageDataActivity"
