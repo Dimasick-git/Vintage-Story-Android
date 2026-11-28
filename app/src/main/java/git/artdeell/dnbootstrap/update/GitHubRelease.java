@@ -8,7 +8,6 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,15 +30,7 @@ final class GitHubRelease {
     }
 
     static GitHubRelease check(String installedVersion) throws IOException {
-        return check(installedVersion, URL::openConnection);
-    }
-
-    interface ConnectionFactory {
-        URLConnection open(URL url) throws IOException;
-    }
-
-    static GitHubRelease check(String installedVersion, ConnectionFactory connection) throws IOException {
-        HttpURLConnection request = prepare(API, installedVersion, connection);
+        HttpURLConnection request = prepare(API, installedVersion);
         request.setRequestProperty("Accept", "application/vnd.github+json");
         try {
             int status = request.getResponseCode();
@@ -52,11 +43,11 @@ final class GitHubRelease {
         } finally {
             request.disconnect();
         }
-        return checkPublicPage(installedVersion, connection);
+        return checkPublicPage(installedVersion);
     }
 
-    private static HttpURLConnection prepare(String url, String installedVersion, ConnectionFactory connection) throws IOException {
-        HttpURLConnection request = (HttpURLConnection) connection.open(new URL(url));
+    private static HttpURLConnection prepare(String url, String installedVersion) throws IOException {
+        HttpURLConnection request = (HttpURLConnection) new URL(url).openConnection();
         request.setConnectTimeout(8000);
         request.setReadTimeout(8000);
         request.setInstanceFollowRedirects(false);
@@ -64,10 +55,10 @@ final class GitHubRelease {
         return request;
     }
 
-    private static GitHubRelease checkPublicPage(String installedVersion, ConnectionFactory connection) throws IOException {
+    private static GitHubRelease checkPublicPage(String installedVersion) throws IOException {
         String tagPrefix = RELEASES + "tag/";
         String tag;
-        HttpURLConnection latest = prepare(RELEASES + "latest", installedVersion, connection);
+        HttpURLConnection latest = prepare(RELEASES + "latest", installedVersion);
         try {
             int status = latest.getResponseCode();
             String redirect = latest.getHeaderField("Location");
@@ -81,7 +72,7 @@ final class GitHubRelease {
         if (version == null) return null;
         String name = updateName(version);
         String url = RELEASES + "download/" + tag + "/" + name;
-        HttpURLConnection asset = prepare(url, installedVersion, connection);
+        HttpURLConnection asset = prepare(url, installedVersion);
         try {
             asset.setRequestMethod("HEAD");
             asset.setInstanceFollowRedirects(true);

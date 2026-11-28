@@ -6,8 +6,6 @@ import android.app.job.JobScheduler;
 import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
-import android.net.Network;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -41,11 +39,10 @@ public final class UpdateCheckJob extends JobService {
             boolean checked = false;
             try {
                 String installed = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-                Network network = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? params.getNetwork() : null;
-                update = network == null ? GitHubRelease.check(installed) : GitHubRelease.check(installed, network::openConnection);
+                update = GitHubRelease.check(installed);
                 checked = true;
             } catch (Exception error) {
-                Log.w("VintageStory", "Could not check for game updates in the background", error);
+                Log.w("VintageStory", "Could not check for game updates in the background: " + error);
             }
             GitHubRelease result = update;
             boolean success = checked;
