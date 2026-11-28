@@ -43,6 +43,7 @@ import git.artdeell.dnbootstrap.input.TouchCharInput;
 import git.artdeell.dnbootstrap.input.editor.ControlEditorLayout;
 import git.artdeell.dnbootstrap.input.editor.LayoutEditorHost;
 import git.artdeell.dnbootstrap.input.model.LayoutDescription;
+import git.artdeell.dnbootstrap.update.AppUpdates;
 import git.artdeell.dnbootstrap.utils.InsetUtils;
 import git.artdeell.dnbootstrap.utils.DnbUtils;
 
@@ -55,6 +56,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     private TouchCharInput touchCharInput;
     private ControlLayout controlLayout;
     private View layoutEditor;
+    private AppUpdates appUpdates;
 
     private static boolean isRunning = false;
     private final ScheduledExecutorService memoryWorker = Executors.newSingleThreadScheduledExecutor(
@@ -74,6 +76,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         SurfaceView surfaceView = findViewById(R.id.surface_view);
         touchCharInput = findViewById(R.id.touch_char_input);
         controlLayout = findViewById(R.id.control_layout);
+        appUpdates = new AppUpdates(this, () -> layoutEditor == null && controlLayout.isMainMenu());
         InsetUtils.setInsetsMode(this, true, true);
         surfaceView.getHolder().addCallback(new NativeSurfaceListener());
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -123,6 +126,10 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     public void openGameTarget(String target) {
+        if (AppUpdates.CHECK_LINK.equals(target)) {
+            checkAppUpdates();
+            return;
+        }
         try {
             Uri uri = Uri.parse(target);
             if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
@@ -147,6 +154,22 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
             android.util.Log.w("VintageStory", "Could not open game link or folder", error);
             Toast.makeText(this, R.string.open_target_failed, Toast.LENGTH_SHORT).show();
         }
+    }
+
+    public void checkAppUpdates() {
+        appUpdates.check(true);
+    }
+
+    public void onGameMenuShown() {
+        if (appUpdates != null && layoutEditor == null) appUpdates.check(false);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || appUpdates == null) return;
+        appUpdates.showAvailable();
+        if (controlLayout.isMainMenu()) onGameMenuShown();
     }
 
     private void checkGameMemory() {
@@ -194,6 +217,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
 
     @Override
     protected void onDestroy() {
+        if (appUpdates != null) appUpdates.close();
         memoryWorker.shutdownNow();
         super.onDestroy();
     }

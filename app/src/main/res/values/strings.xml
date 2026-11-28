@@ -45,4 +45,13 @@
     <string name="manage_data_done">Done!</string>
     <string name="storageProviderAuthorities">git.dimasick.vintagestory.mobile.gamefiles</string>
     <string name="open_target_failed">Could not open the link or folder</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_title">Update %1$s</string>
+    <string name="update_message">The update APK is %1$s. You can open it from the Android download notification.</string>
+    <string name="update_download">Download update</string>
+    <string name="update_check_failed">Could not check GitHub for updates. Try again later.</string>
+    <string name="update_current">You have the latest version.</string>
+    <string name="update_download_started">Download queued. Check Android notifications for progress.</string>
+    <string name="update_download_finished">This APK is already downloaded.</string>
+    <string name="update_download_failed">Android could not start the APK download.</string>
 </resources>

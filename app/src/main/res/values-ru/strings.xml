@@ -13,4 +13,13 @@
     <string name="grid_layout_new_button">Новая кнопка</string>
     <string name="grid_layout_save_failed">Раскладку не удалось сохранить. Изменения остались в редакторе.</string>
     <string name="open_target_failed">Не удалось открыть ссылку или папку</string>
+    <string name="update_check">Проверить обновления</string>
+    <string name="update_title">Обновление %1$s</string>
+    <string name="update_message">Размер APK %1$s. По завершении загрузки его можно открыть из уведомления Android.</string>
+    <string name="update_download">Скачать обновление</string>
+    <string name="update_check_failed">Не удалось проверить обновления на GitHub. Попробуй позже.</string>
+    <string name="update_current">Установлена последняя версия.</string>
+    <string name="update_download_started">Загрузка добавлена. Ход виден в уведомлениях Android.</string>
+    <string name="update_download_finished">Этот APK уже скачан.</string>
+    <string name="update_download_failed">Android не смог начать загрузку APK.</string>
 </resources>

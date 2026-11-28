@@ -1104,7 +1104,7 @@ static void PatchMainMenuContacts(ModuleDefinition module, string projectUrl)
     }
 
     var update = Find(module, compose.DeclaringType.FullName, "onUpdateGame");
-    update.Body.Instructions.Single(i => i.Operand is "https://fplay.org/vs").Operand = projectUrl;
+    update.Body.Instructions.Single(i => i.Operand is "https://fplay.org/vs").Operand = "vintagestory://updates";
     var font = (MethodReference)compose.Body.Instructions.First(i =>
         i.Operand is MethodReference { Name: "WithFontSize", DeclaringType.Name: "CairoFont" }).Operand;
     foreach (var method in new[] {

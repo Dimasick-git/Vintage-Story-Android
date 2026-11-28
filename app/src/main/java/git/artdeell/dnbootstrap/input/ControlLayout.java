@@ -394,6 +394,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private void updateMode() {
         if (!isAttachedToWindow()) return;
         int screen = readGameScreen();
+        boolean returnedToMenu = screen == 0 && gameScreen != 0;
         boolean next = screen == 1 && GLFW.isGrabbing();
         if (grabbed != next || gameScreen != screen) {
             releaseAll();
@@ -402,6 +403,13 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         gameScreen = screen;
         for (int i = 0; i < getChildCount(); i++) updateVisibility(getChildAt(i));
         invalidate();
+        if (returnedToMenu && getContext() instanceof MainActivity) {
+            ((MainActivity) getContext()).onGameMenuShown();
+        }
+    }
+
+    public boolean isMainMenu() {
+        return readGameScreen() == 0;
     }
 
     @Override

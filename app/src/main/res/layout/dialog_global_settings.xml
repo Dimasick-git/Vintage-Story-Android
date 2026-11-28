@@ -98,5 +98,12 @@
         android:text="@string/grid_layout_reset"
         app:layout_constraintTop_toBottomOf="@id/editor_global_add_button" />
 
+    <Button
+        android:id="@+id/editor_global_update_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/update_check"
+        app:layout_constraintTop_toBottomOf="@id/editor_global_reset_button" />
+
 </androidx.constraintlayout.widget.ConstraintLayout>
 </ScrollView>

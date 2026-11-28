@@ -10,6 +10,7 @@ import android.widget.TextView;
 import java.util.Locale;
 
 import git.artdeell.dnbootstrap.R;
+import git.artdeell.dnbootstrap.MainActivity;
 import git.artdeell.dnbootstrap.input.model.LayoutDescription;
 
 public class GlobalSettingsDialog extends PropertyDialog implements SeekBar.OnSeekBarChangeListener {
@@ -57,6 +58,12 @@ public class GlobalSettingsDialog extends PropertyDialog implements SeekBar.OnSe
                             parent.restoreDefaultLayout();
                         })
                         .show());
+        dialog.findViewById(R.id.editor_global_update_button).setOnClickListener(v -> {
+            hide();
+            if (parent.getContext() instanceof MainActivity) {
+                ((MainActivity) parent.getContext()).checkAppUpdates();
+            }
+        });
     }
 
     @Override
