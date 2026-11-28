@@ -150,6 +150,7 @@ Patch("VintagestoryLib.dll", module =>
     PatchChunkDecorScratch(module);
 
     PatchTouchUi(module);
+    ReuseDialogFrameSnapshot(module);
     PatchWorldReturn(module);
     PatchBackgroundSave(module);
     PatchAndroidBackgroundPause(module);
@@ -1904,6 +1905,66 @@ static void PatchBackgroundSave(ModuleDefinition module)
         target.Name == "Process");
     // This loop runs even while the Android surface and the local world are paused.
     InsertBefore(embedded, process, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, handle));
+}
+
+static void ReuseDialogFrameSnapshot(ModuleDefinition module)
+{
+    var finalize = Find(module, "Vintagestory.Client.NoObf.GuiManager", "OnFinalizeFrame");
+    var owner = finalize.DeclaringType;
+    var copy = finalize.Body.Instructions.Single(i => IsCall(i, "System.Linq.Enumerable", "ToList"));
+    var listType = (GenericInstanceType)((FieldReference)copy.Previous.Operand).FieldType;
+    var snapshot = new VariableDefinition(listType);
+    var scratch = new FieldDefinition("androidFinalizeDialogs", Mono.Cecil.FieldAttributes.Private, listType);
+    owner.Fields.Add(scratch);
+
+    var constructor = new MethodReference(".ctor", module.TypeSystem.Void, listType) { HasThis = true };
+    var clear = new MethodReference("Clear", module.TypeSystem.Void, listType) { HasThis = true };
+    var enumerable = new GenericInstanceType(module.ImportReference(typeof(IEnumerable<>)));
+    enumerable.GenericArguments.Add(listType.ElementType.GenericParameters[0]);
+    var addRange = new MethodReference("AddRange", module.TypeSystem.Void, listType) { HasThis = true };
+    addRange.Parameters.Add(new ParameterDefinition(enumerable));
+
+    // Check out the list while callbacks run. A nested frame gets a separate
+    // snapshot, and a callback may change which dialogs the next frame visits.
+    var acquire = new MethodDefinition("AcquireFinalizeDialogs", Mono.Cecil.MethodAttributes.Private, listType);
+    acquire.Parameters.Add(new ParameterDefinition("dialogs", Mono.Cecil.ParameterAttributes.None, listType));
+    owner.Methods.Add(acquire);
+    var il = acquire.Body.GetILProcessor();
+    var fill = Instruction.Create(OpCodes.Dup);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, scratch);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldnull);
+    il.Emit(OpCodes.Stfld, scratch);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Brtrue, fill);
+    il.Emit(OpCodes.Pop);
+    il.Emit(OpCodes.Newobj, constructor);
+    il.Append(fill);
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Callvirt, addRange);
+    il.Emit(OpCodes.Ret);
+
+    var disposeEnumerator = finalize.Body.ExceptionHandlers.Single(h => h.HandlerType == ExceptionHandlerType.Finally);
+    var done = finalize.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+    var getEnumerator = copy.Next;
+    var beginDispatch = Instruction.Create(OpCodes.Ldloc, snapshot);
+    var release = Instruction.Create(OpCodes.Ldloc, snapshot);
+    finalize.Body.Variables.Add(snapshot);
+    InsertBefore(finalize, finalize.Body.Instructions[0], Instruction.Create(OpCodes.Ldarg_0));
+    copy.Operand = acquire;
+    InsertBefore(finalize, getEnumerator, Instruction.Create(OpCodes.Stloc, snapshot), beginDispatch);
+    InsertBefore(finalize, done, release, Instruction.Create(OpCodes.Callvirt, clear),
+        Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldloc, snapshot),
+        Instruction.Create(OpCodes.Stfld, scratch), Instruction.Create(OpCodes.Endfinally));
+    disposeEnumerator.HandlerEnd = release;
+    finalize.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+    {
+        TryStart = beginDispatch,
+        TryEnd = release,
+        HandlerStart = release,
+        HandlerEnd = done,
+    });
 }
 
 static void PatchInventoryDialogState(ModuleDefinition module)

@@ -254,6 +254,12 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     public void kickstart() {
         try {
             DotnetStarter.kickstart(new AppDirs(getFilesDir()), new File(getApplicationInfo().nativeLibraryDir));
+            runOnUiThread(() -> {
+                // The game has returned from its shutdown path. Remove the task
+                // before stopping the process that owns the embedded runtime.
+                finishAndRemoveTask();
+                android.os.Process.killProcess(android.os.Process.myPid());
+            });
         }catch (Throwable t) {
             DnbUtils.showErrorDialog(this, t, true);
         }

@@ -54,6 +54,5 @@ public class DotnetStarter {
             throw new IOException("Не удалось запустить игру. Код 0x" + Integer.toHexString(exitCode)
                     + ". Журнал: " + log.getName());
         }
-        System.exit(0);
     }
 }
