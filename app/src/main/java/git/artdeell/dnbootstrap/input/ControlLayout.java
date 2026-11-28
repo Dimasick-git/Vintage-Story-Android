@@ -3,15 +3,12 @@ package git.artdeell.dnbootstrap.input;
 import android.content.Context;
 import git.artdeell.dnbootstrap.MainActivity;
 import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.os.SystemClock;
 import android.util.AttributeSet;
+import android.util.SparseArray;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-
-import java.util.HashMap;
-import java.util.Map;
 
 import git.artdeell.dnbootstrap.glfw.GLFW;
 import git.artdeell.dnbootstrap.glfw.GrabListener;
@@ -25,13 +22,11 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static final int SHIFT_MODIFIER = 1;
     private static final int CTRL_MODIFIER = 2;
     private static final int HOLD_DELAY_MS = 300;
-    private static final float RUN_MARKER = 1.57f;
     private static final int[] MOVEMENT_KEYS = {
         KeyCodes.GLFW_KEY_W, KeyCodes.GLFW_KEY_A, KeyCodes.GLFW_KEY_S, KeyCodes.GLFW_KEY_D
     };
 
-    private final Map<Integer, Press> buttons = new HashMap<>();
-    private final Paint stickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final SparseArray<Press> buttons = new SparseArray<>();
     private int cameraId = NO_POINTER;
     private int menuId = NO_POINTER;
     private int menuScrollId = NO_POINTER;
@@ -82,6 +77,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private final Runnable checkGameUi = new Runnable() {
         @Override
         public void run() {
+            if (getWindowVisibility() != VISIBLE) return;
             if (gameScreen != readGameScreen()) updateMode();
             boolean russian = isRussianUi();
             if (russianUi != russian) {
@@ -95,7 +91,6 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
                 MainActivity activity = (MainActivity) getContext();
                 String target = takeOpenTarget();
                 if (target != null) activity.openGameTarget(target);
-                if (readGameScreen() == 0 && takeWorldClosed()) activity.onGameWorldClosed();
             }
             postDelayed(this, 60);
         }
@@ -112,7 +107,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         super.onAttachedToWindow();
         GLFW.addGrabListener(this);
         updateMode();
-        post(checkGameUi);
+        scheduleGameUiCheck(getWindowVisibility());
     }
 
     @Override
@@ -120,6 +115,17 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         removeCallbacks(checkGameUi);
         releaseAll();
         super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        scheduleGameUiCheck(visibility);
+    }
+
+    private void scheduleGameUiCheck(int visibility) {
+        removeCallbacks(checkGameUi);
+        if (visibility == VISIBLE && isAttachedToWindow()) post(checkGameUi);
     }
 
     @Override
@@ -167,6 +173,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
                 int id = event.getPointerId(pointer);
+                if (id == stickId) moveStick(event.getX(pointer), event.getY(pointer));
                 if (id == minimapId) {
                     float x = event.getX(pointer), y = event.getY(pointer);
                     move(id, x, y);
@@ -177,8 +184,9 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
                     break;
                 }
                 if (id == menuId && !menuScrolling) {
-                    if (!menuDragging) startMenuClick();
-                    moveMenuCursor(event.getX(pointer), event.getY(pointer));
+                    float x = event.getX(pointer), y = event.getY(pointer);
+                    if (!menuDragging) startMenuClick(x, y);
+                    else moveMenuCursor(x, y);
                 }
                 if (id == cameraId) move(id, event.getX(pointer), event.getY(pointer));
                 end(id);
@@ -191,16 +199,19 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     }
 
     private void begin(int id, float x, float y) {
-        if (grabbed && autoRun && stickId == NO_POINTER && Math.hypot(x - stickCenterX(),
-                y - (stickCenterY() - stickRadius() * RUN_MARKER)) <= stickRadius() * 0.34f) {
+        if (grabbed && autoRun && stickId == NO_POINTER && movementPad.hitsMarker(x, y)) {
             autoRun = false;
             stopStick();
             return;
         }
+        if (grabbed && stickId == NO_POINTER && movementPad.hitsStick(x, y, 1)) {
+            beginStick(id, x, y);
+            return;
+        }
         ControlButton button = hitButton(x, y);
         if (button != null) {
-            for (Press press : buttons.values()) {
-                if (press.button == button) return;
+            for (int i = 0; i < buttons.size(); i++) {
+                if (buttons.valueAt(i).button == button) return;
             }
             Press press = new Press(button);
             buttons.put(id, press);
@@ -244,12 +255,8 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             GLFW.sendKeyEvent(key, false, 0);
             return;
         }
-        float radius = stickRadius();
-        if (stickId == NO_POINTER &&
-                Math.hypot(x - stickCenterX(), y - stickCenterY()) <= radius * 1.16f) {
-            autoRun = false;
-            stickId = id;
-            moveStick(x, y);
+        if (stickId == NO_POINTER && movementPad.hitsStick(x, y, 1.16f)) {
+            beginStick(id, x, y);
             return;
         }
         if (cameraId == NO_POINTER && x >= getWidth() * 0.4f) {
@@ -269,7 +276,8 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         } else if (id == stickId) {
             moveStick(x, y);
         } else if (id == menuId) {
-            if (!menuDragging && Math.hypot(x - menuStartX, y - menuStartY) >= lookSlop) startMenuClick();
+            if (!menuDragging && Math.hypot(x - menuStartX, y - menuStartY) >= lookSlop)
+                startMenuClick(menuStartX, menuStartY);
             moveMenuCursor(x, y);
         } else if (id == cameraId) {
             if (x == cameraX && y == cameraY) return;
@@ -304,14 +312,14 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
             menuDragging = false;
         }
         if (id == menuScrollId) menuScrollId = NO_POINTER;
-        Press press = buttons.remove(id);
+        Press press = buttons.get(id);
         if (press != null) {
+            buttons.remove(id);
             press.button.setPressed(false);
             if (press.modifier != 0) {
                 syncModifiers();
             } else if (press.selectSecondaryClick) {
-                secondaryClick = !secondaryClick;
-                press.button.setSelected(secondaryClick);
+                setInventorySplitArmed(!secondaryClick);
             } else if (!press.toggleCrouch) {
                 press.button.onTouchState(false);
             }
@@ -320,6 +328,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
 
     private void releaseAll() {
         autoRun = false;
+        setInventorySplitArmed(false);
         stopTap();
         releaseContacts();
         setCrouching(false);
@@ -335,7 +344,8 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         menuScrollId = NO_POINTER;
         menuDragging = menuScrolling = false;
         menuScrollRemainder = 0;
-        for (Press press : buttons.values()) {
+        for (int i = 0; i < buttons.size(); i++) {
+            Press press = buttons.valueAt(i);
             press.button.setPressed(false);
             if (press.modifier == 0 && !press.toggleCrouch && !press.releaseAction && !press.selectSecondaryClick) {
                 press.button.onTouchState(false);
@@ -387,7 +397,6 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         boolean next = screen == 1 && GLFW.isGrabbing();
         if (grabbed != next || gameScreen != screen) {
             releaseAll();
-            secondaryClick = false;
         }
         grabbed = next;
         gameScreen = screen;
@@ -404,13 +413,13 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private void updateVisibility(View child) {
         if (child instanceof ControlButton) {
             ControlButton button = (ControlButton) child;
-            boolean selector = isSecondaryClickSelector(button);
+            boolean selector = button.isInventorySplitButton();
             if (selector) child.setSelected(secondaryClick);
             if (button.isCrouchToggle()) child.setSelected(crouching);
             button.updateKnownLabel(russianUi);
             var visibility = button.getVisibilityConfiguration();
             boolean visible = grabbed ? visibility.showInGame : visibility.showInMenu;
-            if (gameScreen < 0 || (selector && gameScreen != 2)
+            if (gameScreen < 0 || (selector && (gameScreen != 2 || GLFW.isGrabbing()))
                     || (gameScreen == 0 && modifierFor(button) != 0)) visible = false;
             child.setVisibility(visible ? VISIBLE : GONE);
         }
@@ -436,14 +445,24 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         GLFW.sendMouseEvent(menuMouseButton, pressed ? 1 : 0, 0);
     }
 
-    private void startMenuClick() {
+    private void startMenuClick(float x, float y) {
         menuDragging = true;
-        moveMenuCursor(menuStartX, menuStartY);
-        menuMouseButton = secondaryClick ? MouseCodes.GLFW_MOUSE_BUTTON_RIGHT
+        moveMenuCursor(x, y);
+        menuMouseButton = secondaryClick && gameScreen == 2 ? MouseCodes.GLFW_MOUSE_BUTTON_RIGHT
                 : MouseCodes.GLFW_MOUSE_BUTTON_LEFT;
-        secondaryClick = false;
-        for (int i = 0; i < getChildCount(); i++) updateVisibility(getChildAt(i));
+        setInventorySplitArmed(false);
         sendClick(true);
+    }
+
+    private void setInventorySplitArmed(boolean armed) {
+        if (secondaryClick == armed) return;
+        secondaryClick = armed;
+        for (int i = 0; i < getChildCount(); i++) {
+            if (getChildAt(i) instanceof ControlButton) {
+                ControlButton button = (ControlButton) getChildAt(i);
+                if (button.isInventorySplitButton()) button.setSelected(armed);
+            }
+        }
     }
 
     private void scrollMenu(MotionEvent event) {
@@ -475,24 +494,37 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         invalidate();
     }
 
+    private void beginStick(int id, float x, float y) {
+        autoRun = false;
+        stickId = id;
+        moveStick(x, y);
+        invalidate();
+    }
+
     private void moveStick(float x, float y) {
-        float dx = (x - stickCenterX()) / stickRadius();
-        float dy = (y - stickCenterY()) / stickRadius();
-        float norm = (float) Math.max(1, Math.hypot(dx, dy));
-        stickX = dx / norm;
-        stickY = dy / norm;
+        float radius = movementPad.radius();
+        float dx = (x - movementPad.x()) / radius;
+        float dy = (y - movementPad.y()) / radius;
+        float distanceSquared = dx * dx + dy * dy;
+        float scale = distanceSquared > 1 ? 1 / (float) Math.sqrt(distanceSquared) : 1;
+        float nextX = dx * scale;
+        float nextY = dy * scale;
+        boolean wasAutoRunning = autoRun;
         boolean canSprint = !crouching && (modifiers & SHIFT_MODIFIER) == 0;
-        if (canSprint && -dy >= RUN_MARKER - 0.12f && Math.abs(dx) <= 0.52f) autoRun = true;
-        if (dy >= 0.35f) autoRun = false;
-        int next = MotionDirections.keys(stickX, stickY, movement);
+        if (canSprint && movementPad.reachesMarker(dx, dy)) autoRun = true;
+        else if (dy >= 0.35f) autoRun = false;
+        int next = MotionDirections.keys(nextX, nextY, movement);
         if (autoRun) {
             next = FORWARD | SPRINT;
         } else if (canSprint && (next & FORWARD) != 0 && -dy >= ((movement & SPRINT) != 0 ? 0.68f : 0.84f)
                 && -dy > Math.abs(dx)) {
             next |= SPRINT;
         }
+        boolean redraw = nextX != stickX || nextY != stickY || next != movement || wasAutoRunning != autoRun;
+        stickX = nextX;
+        stickY = nextY;
         setMovement(next);
-        invalidate();
+        if (redraw) invalidate();
     }
 
     private void stopStick() {
@@ -504,17 +536,18 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
 
     private void setMovement(int next) {
         int changed = movement ^ next;
+        if (changed == 0) return;
         for (int i = 0; i < MOVEMENT_KEYS.length; i++) {
             int bit = 1 << i;
             if ((changed & bit) != 0) GLFW.sendKeyEvent(MOVEMENT_KEYS[i], (next & bit) != 0, 0);
         }
         movement = next;
-        syncModifiers();
+        if ((changed & SPRINT) != 0) syncModifiers();
     }
 
     private void syncModifiers() {
         int next = (movement & SPRINT) != 0 ? CTRL_MODIFIER : 0;
-        for (Press press : buttons.values()) next |= press.modifier;
+        for (int i = 0; i < buttons.size(); i++) next |= buttons.valueAt(i).modifier;
         int changed = modifiers ^ next;
         if ((changed & SHIFT_MODIFIER) != 0) {
             GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_LEFT_SHIFT, (next & SHIFT_MODIFIER) != 0, 0);
@@ -525,43 +558,10 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
         modifiers = next;
     }
 
-    private float stickRadius() {
-        float maxRadius = 65 * getResources().getDisplayMetrics().density;
-        return Math.min(maxRadius, getHeight() * 0.19f);
-    }
-
-    private float stickCenterX() {
-        return getPaddingLeft() + stickRadius() * 1.27f;
-    }
-
-    private float stickCenterY() {
-        return getHeight() - getPaddingBottom() - stickRadius() * 1.27f;
-    }
-
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        if (!grabbed) return;
-        float x = stickCenterX(), y = stickCenterY(), radius = stickRadius();
-        stickPaint.setColor(0x73222520);
-        canvas.drawCircle(x, y, radius, stickPaint);
-        stickPaint.setColor(0x90f3e5c9);
-        canvas.drawCircle(x + stickX * radius * 0.65f, y + stickY * radius * 0.65f, radius * 0.34f, stickPaint);
-        if (autoRun || (stickId != NO_POINTER && (movement & SPRINT) != 0)) {
-            float markerY = y - radius * RUN_MARKER;
-            stickPaint.setColor(autoRun ? 0xd695702f : 0x99222520);
-            canvas.drawCircle(x, markerY, radius * 0.27f, stickPaint);
-            stickPaint.setColor(0xffefe1c4);
-            stickPaint.setStrokeWidth(radius * 0.045f);
-            canvas.drawLine(x, markerY + radius * 0.12f, x, markerY - radius * 0.10f, stickPaint);
-            canvas.drawLine(x - radius * 0.10f, markerY, x, markerY - radius * 0.10f, stickPaint);
-            canvas.drawLine(x + radius * 0.10f, markerY, x, markerY - radius * 0.10f, stickPaint);
-        }
-    }
-
-    private static boolean isSecondaryClickSelector(ControlButton button) {
-        return !button.getVisibilityConfiguration().showInGame &&
-                button.controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_MOUSE_RIGHT;
+        if (grabbed) movementPad.draw(canvas, stickX, stickY, autoRun || stickId != NO_POINTER, autoRun);
     }
 
     private static int modifierFor(ControlButton button) {
@@ -575,11 +575,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
     private static native int readGameScreen();
     private static native boolean takeKeyboardRequest();
     private static native String takeOpenTarget();
-    private static native boolean takeWorldClosed();
 
-    public boolean isInMenu() {
-        return readGameScreen() == 0;
-    }
     private static native int hotbarSlot(float x, float y);
     private static native boolean hitMinimap(float x, float y, boolean open);
     private static native int aimTarget();
@@ -596,7 +592,7 @@ public final class ControlLayout extends LoadableButtonLayout implements GrabLis
 
         Press(ControlButton button) {
             this.button = button;
-            this.selectSecondaryClick = isSecondaryClickSelector(button);
+            this.selectSecondaryClick = button.isInventorySplitButton();
             this.toggleCrouch = button.isCrouchToggle();
             this.modifier = modifierFor(button);
             this.releaseAction = button.controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_OPEN_EDITOR ||

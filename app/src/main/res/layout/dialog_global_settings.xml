@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="match_parent"
-    android:layout_height="match_parent"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+<androidx.constraintlayout.widget.ConstraintLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
     android:paddingHorizontal="@dimen/global_margin"
     android:paddingTop="@dimen/global_margin">
 
@@ -35,13 +39,41 @@
     
     
 
+    <TextView
+        android:id="@+id/editor_auto_run_distance_label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:labelFor="@id/editor_auto_run_distance"
+        android:text="@string/grid_layout_auto_run_distance"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/editor_global_pitch_seek" />
+
+    <TextView
+        android:id="@+id/editor_auto_run_distance_value"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="@id/editor_auto_run_distance"
+        app:layout_constraintBottom_toBottomOf="@id/editor_auto_run_distance"
+        tools:text="200%" />
+
+    <SeekBar
+        android:id="@+id/editor_auto_run_distance"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:minHeight="32dp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/editor_auto_run_distance_value"
+        app:layout_constraintTop_toBottomOf="@id/editor_auto_run_distance_label" />
+
     <CheckBox
         android:id="@+id/editor_global_auto_align"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="@string/grid_layout_global_auto_align"
         android:layout_marginTop="@dimen/global_margin"
-        app:layout_constraintTop_toBottomOf="@id/editor_global_pitch_seek" />
+        app:layout_constraintTop_toBottomOf="@id/editor_auto_run_distance" />
 
     <View
         android:id="@+id/editor_global_divider"
@@ -59,5 +91,12 @@
         android:layout_marginTop="@dimen/global_margin"
         app:layout_constraintTop_toBottomOf="@id/editor_global_divider"/>
 
+    <Button
+        android:id="@+id/editor_global_reset_button"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/grid_layout_reset"
+        app:layout_constraintTop_toBottomOf="@id/editor_global_add_button" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>
+</ScrollView>

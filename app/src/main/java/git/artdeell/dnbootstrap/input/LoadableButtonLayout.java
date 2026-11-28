@@ -41,6 +41,7 @@ public class LoadableButtonLayout extends ViewGroup {
     protected int paddingTop = 0;
     protected boolean autoAlign = true;
     protected float gridPitchDp;
+    protected final MovementPad movementPad = new MovementPad();
     private int revision;
 
     public LoadableButtonLayout(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr, int defStyleRes) {
@@ -97,7 +98,7 @@ public class LoadableButtonLayout extends ViewGroup {
         return new AtomicFile(new File(getContext().getFilesDir(), "layout.json"));
     }
 
-    private LayoutDescription defaultLayout() throws IOException {
+    protected final LayoutDescription defaultLayout() throws IOException {
         return readLayout(getContext().getAssets().open("layout-default.json"));
     }
 
@@ -151,6 +152,7 @@ public class LoadableButtonLayout extends ViewGroup {
         description.gridPitch = gridPitchDp;
         description.revision = revision;
         description.autoAlign = autoAlign;
+        movementPad.save(description);
         description.buttonList = new ArrayList<>(getChildCount());
         for (int i = 0; i < getChildCount(); i++) {
             View view = getChildAt(i);
@@ -188,6 +190,7 @@ public class LoadableButtonLayout extends ViewGroup {
         revision = description.revision;
         autoAlign = description.autoAlign;
         setGridPitch(description.gridPitch);
+        movementPad.load(description);
         for(ViewCreator creator : description.buttonList) {
             addView(creator.createView(context));
         }
@@ -295,6 +298,7 @@ public class LoadableButtonLayout extends ViewGroup {
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        movementPad.layout(this);
         int w = Math.max(0, r - l - getPaddingLeft() - getPaddingRight());
         int h = Math.max(0, b - t - getPaddingTop() - getPaddingBottom());
         paddingLeft = getPaddingLeft() + (w % gridPitch) / 2;
@@ -315,6 +319,15 @@ public class LoadableButtonLayout extends ViewGroup {
         this.gridPitchDp = Math.max(1, gridPitchDp);
         gridPitch = Math.max(1, (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                 this.gridPitchDp, getResources().getDisplayMetrics()));
+    }
+
+    public final int getAutoRunDistancePercent() {
+        return movementPad.distance();
+    }
+
+    public final void setAutoRunDistancePercent(int percent) {
+        movementPad.setDistance(percent);
+        invalidate();
     }
 
     public static class LayoutParams extends ViewGroup.LayoutParams {

@@ -1,6 +1,14 @@
 <resources>
+    <string name="grid_layout_settings_button">Настройки</string>
+    <string name="grid_layout_global_edit_title">Настройки раскладки</string>
+    <string name="grid_layout_auto_run_distance">Расстояние до автопробега</string>
+    <string name="grid_layout_reset">Сбросить управление</string>
+    <string name="grid_layout_reset_confirm">Вернуть исходные кнопки, стик и стрелку автопробега? Чтобы применить сброс, нажми «Сохранить и выйти».</string>
+    <string name="grid_layout_reset_failed">Не удалось загрузить исходную раскладку.</string>
     <string name="grid_layout_global_add_button">Добавить кнопку</string>
-    <string name="grid_layout_editor_hint">Коснись кнопки для настройки или перетащи её. Касание сетки открывает настройки раскладки.</string>
+    <string name="grid_layout_editor_hint">Перетащи стик, чтобы сдвинуть оба элемента. Стрелку автопробега можно двигать отдельно.</string>
+    <string name="grid_layout_global_grid_pitch">Шаг сетки</string>
+    <string name="grid_layout_global_auto_align">Выравнивать автоматически</string>
     <string name="grid_layout_editor_done">Сохранить и выйти</string>
     <string name="grid_layout_new_button">Новая кнопка</string>
     <string name="grid_layout_save_failed">Раскладку не удалось сохранить. Изменения остались в редакторе.</string>

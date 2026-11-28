@@ -88,6 +88,7 @@ Patch("VintagestoryAPI.dll", module =>
     PatchMeshPoolFragmentation(module);
     PatchMeshPoolRemoval(module);
     PatchMeshRecycler(module);
+    PatchChunkMeshSnapshots(module);
     PatchSortableChunkQueue(module);
 });
 
@@ -145,14 +146,20 @@ Patch("VintagestoryLib.dll", module =>
     PatchChunkLockBackoff(module);
     PatchChunkUploadBudget(module);
     PatchNearbyChunkPriority(module);
+    UseChunkMeshSnapshots(module);
+    PatchChunkDecorScratch(module);
 
     PatchTouchUi(module);
     PatchWorldReturn(module);
     PatchBackgroundSave(module);
+    PatchAndroidBackgroundPause(module);
+    SkipDisabledServerProfiling(module);
     PatchTouchCamera(module);
     PatchTouchCrouch(module);
     PatchLiveLanguage(module);
-    PatchMainMenuContacts(module);
+    const string projectUrl = "https://github.com/Dimasick-git/Vintage-Story-Android";
+    PatchMainMenuContacts(module, projectUrl);
+    PatchLocalWelcomeMessage(module, projectUrl);
     PatchMusicQueue(module);
 
     var crashWrapper = Find(module, "Vintagestory.ClientNative.CrashReporter", "Start");
@@ -499,7 +506,8 @@ static void PatchMeshPoolOffsets(ModuleDefinition module)
             throw new InvalidDataException("Unexpected mesh coordinate loop " + countName);
         var loop = insert.Body.Instructions.SkipWhile(i => i != start).TakeWhile(i => i != end.Next).ToArray();
         var array = loop.First(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference f && f.Name == arrayName);
-        var helper = CopyMeshOffsetMethod(implementation.Methods.Single(m => m.Name == operation), pool);
+        var helper = CopyMethod(implementation.Methods.Single(m => m.Name == operation), pool,
+            operation, Mono.Cecil.MethodAttributes.Private);
         var load = Instruction.Create(OpCodes.Ldarg_2);
         Retarget(insert, start, load);
         var call = new[] { load, Instruction.Create(OpCodes.Ldfld, (FieldReference)array.Operand),
@@ -515,11 +523,12 @@ static void PatchMeshPoolOffsets(ModuleDefinition module)
         Instruction.Create(OpCodes.Ldloc, insert.Body.Variables[4]));
 }
 
-static MethodDefinition CopyMeshOffsetMethod(MethodDefinition source, TypeDefinition owner)
+static MethodDefinition CopyMethod(MethodDefinition source, TypeDefinition owner, string name, Mono.Cecil.MethodAttributes access)
 {
+    if (source.Body.HasExceptionHandlers) throw new InvalidDataException("Cannot copy handler blocks in " + source.FullName);
     var module = owner.Module;
-    var target = new MethodDefinition(source.Name,
-        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Void);
+    var attributes = access | (source.IsStatic ? Mono.Cecil.MethodAttributes.Static : 0);
+    var target = new MethodDefinition(name, attributes, module.ImportReference(source.ReturnType));
     owner.Methods.Add(target);
     foreach (var parameter in source.Parameters)
         target.Parameters.Add(new ParameterDefinition(parameter.Name, parameter.Attributes, module.ImportReference(parameter.ParameterType)));
@@ -535,11 +544,12 @@ static MethodDefinition CopyMeshOffsetMethod(MethodDefinition source, TypeDefini
         {
             Instruction branch => instructions[branch],
             MethodReference method => module.ImportReference(method),
+            FieldReference field => module.ImportReference(field),
             TypeReference type => module.ImportReference(type),
             ParameterDefinition parameter => target.Parameters[parameter.Index],
             VariableDefinition local => target.Body.Variables[local.Index],
-            null or sbyte or int => input.Operand,
-            _ => throw new InvalidDataException("Unexpected mesh offset instruction " + input)
+            null or sbyte or int or float => input.Operand,
+            _ => throw new InvalidDataException("Unexpected instruction in " + source.FullName + ": " + input)
         };
         target.Body.Instructions.Add(output);
     }
@@ -833,6 +843,141 @@ static void PatchMeshRecycler(ModuleDefinition module)
     foreach (var i in probe) recycleIl.Remove(i);
 }
 
+static void PatchChunkMeshSnapshots(ModuleDefinition module)
+{
+    const string meshType = "Vintagestory.API.Client.MeshData";
+    var mesh = module.GetType(meshType);
+    var recyclerClone = CopyMethod(Find(module, meshType, "CloneUsingRecycler"), mesh,
+        "CloneForChunkUpload", Mono.Cecil.MethodAttributes.Public);
+    var directClone = CopyMethod(Find(module, meshType, "Clone"), mesh,
+        "CloneChunkWithoutRecycler", Mono.Cecil.MethodAttributes.Private);
+    var extras = CopyMethod(Find(module, meshType, "CloneExtraData"), mesh,
+        "CloneChunkExtras", Mono.Cecil.MethodAttributes.Private);
+    foreach (var method in new[] { recyclerClone, directClone })
+    {
+        method.Body.Instructions.Single(i => IsCall(i, meshType, "CloneExtraData")).Operand = extras;
+        foreach (var fallback in method.Body.Instructions.Where(i => IsCall(i, meshType, "Clone")))
+            fallback.Operand = directClone;
+    }
+
+    var part = module.GetType("Vintagestory.API.Client.CustomMeshDataPart`1");
+    var copy = CopyMethod(part.Methods.Single(m => m.Name == "SetFrom"), part,
+        "CopyForChunkUpload", Mono.Cecil.MethodAttributes.Assembly);
+    var fastCopy = new GenericInstanceMethod(Find(module, "Vintagestory.API.Util.ArrayUtil", "FastCopy"));
+    fastCopy.GenericArguments.Add(part.GenericParameters[0]);
+    var store = copy.Body.Instructions.Single(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference { Name: "Values" });
+    var cloneArray = store.Previous.Previous;
+    var count = (FieldReference)copy.Body.Instructions.First(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference { Name: "Count" }).Operand;
+    var compactCount = new VariableDefinition(module.TypeSystem.Int32);
+    copy.Body.Variables.Add(compactCount);
+    // The render upload reads Count values. Leave the source capacity and
+    // the public Clone/SetFrom behavior intact for mods and other callers.
+    InsertBefore(copy, cloneArray, Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldfld, count),
+        Instruction.Create(OpCodes.Stloc, compactCount), Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Ldlen),
+        Instruction.Create(OpCodes.Conv_I4), Instruction.Create(OpCodes.Ldloc, compactCount),
+        Instruction.Create(OpCodes.Ble_Un, cloneArray), Instruction.Create(OpCodes.Ldloc, compactCount),
+        Instruction.Create(OpCodes.Call, fastCopy), Instruction.Create(OpCodes.Br, store));
+
+    foreach (var call in extras.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "Clone" } m && m.DeclaringType.Name.StartsWith("CustomMeshDataPart", StringComparison.Ordinal)))
+    {
+        var original = ((MethodReference)call.Operand).Resolve();
+        var compact = CopyMethod(original, original.DeclaringType, "CloneForChunkUpload", Mono.Cecil.MethodAttributes.Assembly);
+        var setFrom = compact.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "SetFrom" });
+        var originalSetFrom = (MethodReference)setFrom.Operand;
+        var compactSetFrom = new MethodReference(copy.Name, originalSetFrom.ReturnType, originalSetFrom.DeclaringType) { HasThis = true };
+        compactSetFrom.Parameters.Add(new ParameterDefinition(originalSetFrom.Parameters[0].ParameterType));
+        setFrom.Operand = compactSetFrom;
+        call.Operand = compact;
+    }
+}
+
+static void UseChunkMeshSnapshots(ModuleDefinition module)
+{
+    var populate = Find(module, "Vintagestory.Client.NoObf.ChunkTesselator", "populateTesselatedChunkPart");
+    var cloneCalls = populate.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "CloneUsingRecycler" }).ToArray();
+    if (cloneCalls.Length != 4) throw new InvalidDataException("Unexpected chunk LOD snapshot calls");
+    var clone = (MethodReference)cloneCalls[0].Operand;
+    var upload = new MethodReference("CloneForChunkUpload", clone.ReturnType, clone.DeclaringType) { HasThis = true };
+    foreach (var call in cloneCalls) call.Operand = upload;
+
+    var copy = populate.Body.Instructions.Single(i => IsCall(i, "System.Array", "Copy"));
+    var clearStart = copy.Next;
+    var clearLoop = populate.Body.Instructions.SkipWhile(i => i != clearStart).First(i => i.OpCode.Code is Code.Blt or Code.Blt_S);
+    var scratch = populate.DeclaringType.Fields.Single(f => f.Name == "ret");
+    if (clearStart.OpCode != OpCodes.Ldc_I4_0 || clearLoop.Previous.OpCode != OpCodes.Ldloc_0)
+        throw new InvalidDataException("Unexpected chunk snapshot scratch reset");
+    var clear = module.ImportReference(typeof(Array).GetMethod(nameof(Array.Clear), [typeof(Array), typeof(int), typeof(int)])!);
+    var oldClear = populate.Body.Instructions.SkipWhile(i => i != clearStart).TakeWhile(i => i != clearLoop.Next).ToArray();
+    InsertBefore(populate, clearStart, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldfld, scratch),
+        Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Ldloc_0), Instruction.Create(OpCodes.Call, clear));
+    var il = populate.Body.GetILProcessor();
+    foreach (var instruction in oldClear) il.Remove(instruction);
+}
+
+static void PatchChunkDecorScratch(ModuleDefinition module)
+{
+    var process = Find(module, "Vintagestory.Client.NoObf.ChunkTesselator", "NowProcessChunk");
+    var owner = process.DeclaringType;
+    var allocate = process.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference { DeclaringType.Name: "Dictionary`2" });
+    var constructor = (MethodReference)allocate.Operand;
+    var dictionary = constructor.DeclaringType;
+    var releaseAfter = process.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "BuildDecorPolygons" });
+    if (allocate.Next.OpCode != OpCodes.Stloc_0)
+        throw new InvalidDataException("Unexpected temporary decor dictionary");
+    var scratch = new FieldDefinition("visibleDecorScratch", Mono.Cecil.FieldAttributes.Private, dictionary);
+    owner.Fields.Add(scratch);
+    var clear = new MethodReference("Clear", module.TypeSystem.Void, dictionary) { HasThis = true };
+    var count = new MethodReference("get_Count", module.TypeSystem.Int32, dictionary) { HasThis = true };
+
+    var acquire = new MethodDefinition("GetVisibleDecorScratch", Mono.Cecil.MethodAttributes.Private, dictionary);
+    owner.Methods.Add(acquire);
+    var il = acquire.Body.GetILProcessor();
+    var existing = Instruction.Create(OpCodes.Dup);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, scratch);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Brtrue, existing);
+    il.Emit(OpCodes.Pop);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Newobj, constructor);
+    il.Emit(OpCodes.Stfld, scratch);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, scratch);
+    il.Emit(OpCodes.Ret);
+    il.Append(existing);
+    il.Emit(OpCodes.Callvirt, clear);
+    il.Emit(OpCodes.Ret);
+
+    // The geometry worker consumes this dictionary before passing the mesh
+    // to the render thread. Keep ordinary capacity and release outliers.
+    var release = new MethodDefinition("ReleaseVisibleDecorScratch", Mono.Cecil.MethodAttributes.Private, module.TypeSystem.Void);
+    release.Parameters.Add(new ParameterDefinition("decors", Mono.Cecil.ParameterAttributes.None, dictionary));
+    owner.Methods.Add(release);
+    var finish = Instruction.Create(OpCodes.Ret);
+    var clearScratch = Instruction.Create(OpCodes.Ldarg_1);
+    il = release.Body.GetILProcessor();
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Callvirt, count);
+    il.Emit(OpCodes.Ldc_I4, 512);
+    il.Emit(OpCodes.Ble, clearScratch);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldnull);
+    il.Emit(OpCodes.Stfld, scratch);
+    il.Emit(OpCodes.Br, finish);
+    il.Append(clearScratch);
+    il.Emit(OpCodes.Callvirt, clear);
+    il.Append(finish);
+
+    allocate.OpCode = OpCodes.Ldarg_0;
+    allocate.Operand = null;
+    process.Body.GetILProcessor().InsertAfter(allocate, Instruction.Create(OpCodes.Call, acquire));
+    InsertBefore(process, releaseAfter.Next, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldloc_0),
+        Instruction.Create(OpCodes.Call, release));
+}
+
 static void PatchEntityGrowth(ModuleDefinition module)
 {
     const string type = "Vintagestory.API.Common.Entities.Entity";
@@ -870,9 +1015,23 @@ static void PatchEntityGrowth(ModuleDefinition module)
         Instruction.Create(OpCodes.Br, age.Next));
 }
 
-static void PatchMainMenuContacts(ModuleDefinition module)
+static void PatchLocalWelcomeMessage(ModuleDefinition module, string projectUrl)
 {
-    const string projectUrl = "https://github.com/Dimasick-git/Vintage-Story-Android";
+    var method = Find(module, "Vintagestory.Server.ServerMain", "HandleClientLoaded");
+    var read = method.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference { Name: "get_WelcomeMessage" });
+    var after = read.Next;
+    var dedicated = method.DeclaringType.Methods.Single(m => m.Name == "get_IsDedicatedServer");
+    var equals = module.ImportReference(typeof(string).GetMethod("op_Equality", [typeof(string), typeof(string)])!);
+    InsertBefore(method, after, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, dedicated),
+        Instruction.Create(OpCodes.Brtrue, after), Instruction.Create(OpCodes.Dup),
+        Instruction.Create(OpCodes.Ldstr, "Download from fplay.org/vs"), Instruction.Create(OpCodes.Call, equals),
+        Instruction.Create(OpCodes.Brfalse, after), Instruction.Create(OpCodes.Pop),
+        Instruction.Create(OpCodes.Ldstr, $"Download from <a href=\"{projectUrl}\">GitHub</a>."));
+}
+
+static void PatchMainMenuContacts(ModuleDefinition module, string projectUrl)
+{
     const string versionLabel = "1.22.7 (Stable) by Dimasick-git";
     var compose = Find(module, "Vintagestory.Client.GuiCompositeMainMenuLeft", "Compose");
     var label = compose.Body.Instructions.Single(i => i.Operand is "mainmenu-loggedin");
@@ -1000,7 +1159,6 @@ static void PatchWorldReturn(ModuleDefinition module)
     InsertBefore(startMenu, startMenu.Body.Instructions[0], Instruction.Create(OpCodes.Ldarg_0),
         Instruction.Create(OpCodes.Ldfld, current), Instruction.Create(OpCodes.Stloc, snapshot));
 
-    var notify = MobileNative(startMenu.DeclaringType, "vsmobile_notify_world_closed");
     var checkServer = Instruction.Create(OpCodes.Ldsfld, platform);
     var hook = new List<Instruction>();
     foreach (string type in new[] { "GuiScreenExitingServer", "GuiScreenRunningGame", "GuiScreenConnectingToServer", "GuiScreenLoadingGame", "GuiScreenDisconnected" })
@@ -1021,8 +1179,7 @@ static void PatchWorldReturn(ModuleDefinition module)
     hook.Add(Instruction.Create(OpCodes.Ldsfld, instance));
     hook.Add(Instruction.Create(OpCodes.Ldc_I4_0));
     hook.Add(Instruction.Create(OpCodes.Callvirt, save));
-    hook.Add(Instruction.Create(OpCodes.Brfalse, done));
-    hook.Add(Instruction.Create(OpCodes.Call, notify));
+    hook.Add(Instruction.Create(OpCodes.Pop));
     InsertBefore(startMenu, done, hook.ToArray());
 }
 
@@ -1586,14 +1743,7 @@ static void PatchTouchUi(ModuleDefinition module)
             Instruction.Create(OpCodes.Ldfld, currentScreen), Instruction.Create(OpCodes.Call, reportScreen));
     }
 
-    var inventory = module.GetType("Vintagestory.Client.NoObf.GuiDialogInventory");
-    var setInventory = MobileNative(inventory, "vsmobile_set_inventory", module.TypeSystem.Int32);
-    foreach (var entry in new[] { ("OnGuiOpened", OpCodes.Ldc_I4_1), ("OnGuiClosed", OpCodes.Ldc_I4_0) })
-    {
-        var dialog = inventory.Methods.Single(m => m.Name == entry.Item1);
-        InsertBefore(dialog, dialog.Body.Instructions[0], Instruction.Create(entry.Item2),
-            Instruction.Create(OpCodes.Call, setInventory));
-    }
+    PatchInventoryDialogState(module);
 
     var selection = Find(module, "Vintagestory.Client.NoObf.SystemMouseInWorldInteractions", "UpdateCurrentSelection");
     // UpdatePicking handles new placements and attacks. HandleHandInteraction
@@ -1752,6 +1902,227 @@ static void PatchBackgroundSave(ModuleDefinition module)
         target.Name == "Process");
     // This loop runs even while the Android surface and the local world are paused.
     InsertBefore(embedded, process, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, handle));
+}
+
+static void PatchInventoryDialogState(ModuleDefinition module)
+{
+    var update = Find(module, "Vintagestory.Client.NoObf.ClientMain", "UpdateFreeMouse");
+    var owner = update.DeclaringType;
+    var list = owner.Fields.Single(f => f.Name == "OpenedGuis");
+    var listType = (GenericInstanceType)list.FieldType;
+    var dialog = listType.GenericArguments.Single().Resolve();
+    var item = new MethodReference("get_Item", listType.ElementType.GenericParameters[0], listType) { HasThis = true };
+    item.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+    var count = new MethodReference("get_Count", module.TypeSystem.Int32, listType) { HasThis = true };
+    var personal = module.GetType("Vintagestory.Client.NoObf.GuiDialogInventory");
+    var pause = module.GetType("Vintagestory.Client.NoObf.GuiDialogEscapeMenu");
+    var container = module.ImportReference(dialog.Module.GetType("Vintagestory.API.Client.GuiDialogBlockEntity"));
+    var inventory = module.ImportReference(container.Resolve().Methods.Single(m => m.Name == "get_Inventory"));
+    var report = MobileNative(owner, "vsmobile_set_inventory", module.TypeSystem.Int32);
+    var collect = new MethodDefinition("GetAndroidDialogMouseFlags",
+        Mono.Cecil.MethodAttributes.Private, module.TypeSystem.Int32);
+    owner.Methods.Add(collect);
+    var index = new VariableDefinition(module.TypeSystem.Int32);
+    var flags = new VariableDefinition(module.TypeSystem.Int32);
+    var current = new VariableDefinition(module.ImportReference(dialog));
+    var visible = new VariableDefinition(module.TypeSystem.Boolean);
+    collect.Body.InitLocals = true;
+    collect.Body.Variables.Add(index);
+    collect.Body.Variables.Add(flags);
+    collect.Body.Variables.Add(current);
+    collect.Body.Variables.Add(visible);
+    var lastVisibility = new FieldDefinition("androidInventoryVisible",
+        Mono.Cecil.FieldAttributes.Private, module.TypeSystem.Boolean);
+    owner.Fields.Add(lastVisibility);
+    var il = collect.Body.GetILProcessor();
+    var loop = Instruction.Create(OpCodes.Ldarg_0);
+    var testIndex = Instruction.Create(OpCodes.Ldloc, index);
+    var addInventory = Instruction.Create(OpCodes.Ldloc, flags);
+    var noContainer = Instruction.Create(OpCodes.Pop);
+    var advance = Instruction.Create(OpCodes.Ldloc, index);
+    il.Emit(OpCodes.Br, testIndex);
+    il.Append(loop);
+    il.Emit(OpCodes.Ldfld, list);
+    il.Emit(OpCodes.Ldloc, index);
+    il.Emit(OpCodes.Callvirt, item);
+    il.Emit(OpCodes.Stloc, current);
+    var checkGrab = Instruction.Create(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Callvirt, module.ImportReference(dialog.Methods.Single(m => m.Name == "get_DialogType")));
+    il.Emit(OpCodes.Brtrue, checkGrab);
+    il.Emit(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Callvirt, module.ImportReference(dialog.Methods.Single(m => m.Name == "get_PrefersUngrabbedMouse")));
+    il.Emit(OpCodes.Ldloc, flags);
+    il.Emit(OpCodes.Or);
+    il.Emit(OpCodes.Stloc, flags);
+    il.Append(checkGrab);
+    il.Emit(OpCodes.Callvirt, module.ImportReference(dialog.Methods.Single(m => m.Name == "get_DisableMouseGrab")));
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Shl);
+    il.Emit(OpCodes.Ldloc, flags);
+    il.Emit(OpCodes.Or);
+    il.Emit(OpCodes.Stloc, flags);
+    var checkInventory = Instruction.Create(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Isinst, pause);
+    il.Emit(OpCodes.Brfalse, checkInventory);
+    il.Emit(OpCodes.Ldloc, flags);
+    il.Emit(OpCodes.Ldc_I4_8);
+    il.Emit(OpCodes.Or);
+    il.Emit(OpCodes.Stloc, flags);
+    il.Append(checkInventory);
+    il.Emit(OpCodes.Isinst, personal);
+    il.Emit(OpCodes.Brtrue, addInventory);
+    il.Emit(OpCodes.Ldloc, current);
+    il.Emit(OpCodes.Isinst, container);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Brfalse, noContainer);
+    il.Emit(OpCodes.Callvirt, inventory);
+    il.Emit(OpCodes.Brtrue, addInventory);
+    il.Emit(OpCodes.Br, advance);
+    il.Append(noContainer);
+    il.Emit(OpCodes.Br, advance);
+    il.Append(addInventory);
+    il.Emit(OpCodes.Ldc_I4_4);
+    il.Emit(OpCodes.Or);
+    il.Emit(OpCodes.Stloc, flags);
+    il.Append(advance);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Add);
+    il.Emit(OpCodes.Stloc, index);
+    il.Append(testIndex);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, list);
+    il.Emit(OpCodes.Callvirt, count);
+    il.Emit(OpCodes.Blt, loop);
+
+    var exit = Instruction.Create(OpCodes.Ldloc, flags);
+    il.Emit(OpCodes.Ldloc, flags);
+    il.Emit(OpCodes.Ldc_I4_S, (sbyte)12);
+    il.Emit(OpCodes.And);
+    il.Emit(OpCodes.Ldc_I4_4);
+    il.Emit(OpCodes.Ceq);
+    il.Emit(OpCodes.Stloc, visible);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldfld, lastVisibility);
+    il.Emit(OpCodes.Ldloc, visible);
+    il.Emit(OpCodes.Beq, exit);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Ldloc, visible);
+    il.Emit(OpCodes.Stfld, lastVisibility);
+    il.Emit(OpCodes.Ldloc, visible);
+    il.Emit(OpCodes.Call, report);
+    il.Append(exit);
+    il.Emit(OpCodes.Ret);
+
+    var where = update.Body.Instructions.Single(i => IsCall(i, "System.Linq.Enumerable", "Where"));
+    var first = update.Body.Instructions.First(i => i.Operand == list).Previous;
+    var any = update.Body.Instructions.Where(i => IsCall(i, "System.Linq.Enumerable", "Any")).ToArray();
+    if (any.Length != 2 || any[0].Next.OpCode != OpCodes.Stloc_2 ||
+        any[1].Next.OpCode != OpCodes.Stloc_3 || update.Body.Instructions.IndexOf(where) >
+        update.Body.Instructions.IndexOf(any[0]))
+        throw new InvalidDataException("Unexpected mouse-grab dialog filter");
+    var stop = any[1].Next.Next;
+    var old = update.Body.Instructions.SkipWhile(i => i != first).TakeWhile(i => i != stop).ToArray();
+    InsertBefore(update, first, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Call, collect),
+        Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Ldc_I4_1), Instruction.Create(OpCodes.And),
+        Instruction.Create(OpCodes.Stloc_2), Instruction.Create(OpCodes.Ldc_I4_2), Instruction.Create(OpCodes.And),
+        Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Cgt_Un), Instruction.Create(OpCodes.Stloc_3));
+    foreach (var instruction in old) update.Body.GetILProcessor().Remove(instruction);
+}
+
+static void PatchAndroidBackgroundPause(ModuleDefinition module)
+{
+    var render = Find(module, "Vintagestory.Client.NoObf.ClientPlatformWindows", "window_RenderFrame");
+    var wait = MobileNative(render.DeclaringType, "vsmobile_wait_for_foreground");
+    wait.ReturnType = module.TypeSystem.Int32;
+    var stopwatch = render.DeclaringType.Fields.Single(f => f.Name == "frameStopWatch");
+    var restart = render.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>()
+        .Single(m => m.DeclaringType.FullName == "System.Diagnostics.Stopwatch" && m.Name == "Restart");
+    var renderStart = render.Body.Instructions[0];
+    InsertBefore(render, renderStart, Instruction.Create(OpCodes.Call, wait),
+        Instruction.Create(OpCodes.Brfalse, renderStart), Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, stopwatch), Instruction.Create(OpCodes.Callvirt, restart));
+
+    var embedded = Find(module, "Vintagestory.Client.ClientProgram", "ServerThreadStart");
+    var server = module.GetType("Vintagestory.Server.ServerMain");
+    var pauseChecks = embedded.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference target && target.Name == "get_IsGamePaused" &&
+        target.DeclaringType.FullName == "Vintagestory.Client.NoObf.ClientPlatformAbstract").ToArray();
+    if (pauseChecks.Length != 2 || embedded.Body.Variables[0].VariableType.FullName != server.FullName)
+        throw new InvalidDataException("Unexpected embedded server pause checks");
+    var isPaused = (MethodReference)pauseChecks[0].Operand;
+    var sockets = server.Methods.Single(m => m.Name == "get_MainSockets");
+    var backgrounded = MobileNative(embedded.DeclaringType, "vsmobile_is_backgrounded");
+    backgrounded.ReturnType = module.TypeSystem.Int32;
+    var shouldPause = new MethodDefinition("ShouldPauseEmbeddedAndroidServer",
+        Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static, module.TypeSystem.Boolean);
+    shouldPause.Parameters.Add(new ParameterDefinition("platform", Mono.Cecil.ParameterAttributes.None,
+        isPaused.DeclaringType));
+    shouldPause.Parameters.Add(new ParameterDefinition("server", Mono.Cecil.ParameterAttributes.None, server));
+    embedded.DeclaringType.Methods.Add(shouldPause);
+    var il = shouldPause.Body.GetILProcessor();
+    var yes = Instruction.Create(OpCodes.Ldc_I4_1);
+    var no = Instruction.Create(OpCodes.Ldc_I4_0);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Callvirt, isPaused);
+    il.Emit(OpCodes.Brtrue, yes);
+    il.Emit(OpCodes.Call, backgrounded);
+    il.Emit(OpCodes.Brfalse, no);
+    // Slot zero is the embedded client. Slot one is the externally reachable TCP listener.
+    il.Emit(OpCodes.Ldarg_1);
+    il.Emit(OpCodes.Callvirt, sockets);
+    il.Emit(OpCodes.Ldc_I4_1);
+    il.Emit(OpCodes.Ldelem_Ref);
+    il.Emit(OpCodes.Ldnull);
+    il.Emit(OpCodes.Ceq);
+    il.Emit(OpCodes.Ret);
+    il.Append(yes);
+    il.Emit(OpCodes.Ret);
+    il.Append(no);
+    il.Emit(OpCodes.Ret);
+    foreach (var check in pauseChecks)
+    {
+        InsertBefore(embedded, check, Instruction.Create(OpCodes.Ldloc_0));
+        check.OpCode = OpCodes.Call;
+        check.Operand = shouldPause;
+    }
+
+    foreach (string type in new[] { server.FullName, "Vintagestory.Server.ServerThread",
+        "Vintagestory.Client.NoObf.ClientThread" })
+    {
+        var process = Find(module, type, "Process");
+        var sleep = process.Body.Instructions.First(i => IsCall(i, "System.Threading.Thread", "Sleep"));
+        var idle = MobileNative(process.DeclaringType, "vsmobile_worker_idle_delay", module.TypeSystem.Int32);
+        idle.ReturnType = module.TypeSystem.Int32;
+        if (type == "Vintagestory.Server.ServerThread")
+        {
+            // Only defer idle wakes from the workers already suspended by the server.
+            if (sleep.Previous.Operand is not FieldReference { Name: "SleepMs" })
+                throw new InvalidDataException("Unexpected server worker delay");
+            InsertBefore(process, sleep, Instruction.Create(OpCodes.Ldloc_0), Instruction.Create(OpCodes.Brfalse, sleep));
+        }
+        InsertBefore(process, sleep, Instruction.Create(OpCodes.Call, idle));
+    }
+}
+
+static void SkipDisabledServerProfiling(ModuleDefinition module)
+{
+    var process = Find(module, "Vintagestory.Server.ServerMain", "Process");
+    var begin = process.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+        i.Operand is MethodReference target && target.Name == "Begin" &&
+        target.DeclaringType.FullName == "Vintagestory.API.Common.FrameProfilerUtil");
+    var profiler = process.Body.Instructions.Single(i => i.OpCode == OpCodes.Ldstr &&
+        (string)i.Operand == "{0} players online - ").Previous;
+    var enabled = process.Body.Instructions.Select(i => i.Operand).OfType<FieldReference>()
+        .First(f => f.Name == "Enabled" && f.DeclaringType.Name == "FrameProfilerUtil");
+    if (profiler.OpCode != OpCodes.Ldsfld)
+        throw new InvalidDataException("Unexpected server profiling setup");
+    var guard = Instruction.Create(OpCodes.Ldsfld, (FieldReference)profiler.Operand);
+    ExpandBranches(process);
+    Retarget(process, profiler, guard);
+    InsertBefore(process, profiler, guard, Instruction.Create(OpCodes.Ldfld, enabled),
+        Instruction.Create(OpCodes.Brfalse, begin.Next));
 }
 
 static void PatchMinimapTouch(ModuleDefinition module)

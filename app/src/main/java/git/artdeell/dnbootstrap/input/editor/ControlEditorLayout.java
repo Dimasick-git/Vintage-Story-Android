@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
+import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
@@ -30,6 +31,10 @@ public class ControlEditorLayout extends LoadableButtonLayout {
     private final GlobalSettingsDialog globalSettings;
     private int gridWidth, gridHeight;
     private LayoutEditorDialog editorDialog;
+    private final Paint movementGuide = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private int movementPointer = -1;
+    private boolean movingMarker;
+    private float touchOffsetX, touchOffsetY;
 
     public ControlEditorLayout(@NonNull Context context) {
         this(context, null);
@@ -45,9 +50,26 @@ public class ControlEditorLayout extends LoadableButtonLayout {
 
     public ControlEditorLayout(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes, false);
+        float density = getResources().getDisplayMetrics().density;
+        movementGuide.setStrokeWidth(density);
+        movementGuide.setPathEffect(new DashPathEffect(new float[]{5 * density, 4 * density}, 0));
         setBackground(background = new GridDrawable());
         globalSettings = new GlobalSettingsDialog(this);
-        setOnClickListener((v)->globalSettings.show(getContext()));
+        setOnClickListener(v -> showLayoutSettings());
+    }
+
+    public void showLayoutSettings() {
+        globalSettings.show(getContext());
+    }
+
+    void restoreDefaultLayout() {
+        try {
+            load(defaultLayout());
+            requestLayout();
+        } catch (IOException | RuntimeException error) {
+            Log.e("VintageStory", "Could not load the default controls", error);
+            Toast.makeText(getContext(), R.string.grid_layout_reset_failed, Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
@@ -69,6 +91,52 @@ public class ControlEditorLayout extends LoadableButtonLayout {
         background.updateBounds();
         gridWidth = (r - l - getPaddingLeft() - getPaddingRight()) / gridPitch;
         gridHeight = (b - t - getPaddingTop() - getPaddingBottom()) / gridPitch;
+    }
+
+    @Override
+    protected void dispatchDraw(Canvas canvas) {
+        super.dispatchDraw(canvas);
+        float x = movementPad.x(), y = movementPad.y();
+        float reach = movementPad.radius() * LayoutDescription.AUTO_RUN_DISTANCE_MAX * 0.01f;
+        boolean aligned = Math.abs(movementPad.markerX() - x) < 1;
+        movementGuide.setColor(aligned ? 0xdaf3cc73 : 0x90f3e5c9);
+        canvas.drawLine(x, Math.max(getPaddingTop(), y - reach), x,
+                Math.min(getHeight() - getPaddingBottom(), y + reach), movementGuide);
+        movementPad.draw(canvas, 0, 0, true, true);
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            float x = event.getX();
+            float y = event.getY();
+            movingMarker = movementPad.hitsMarker(x, y);
+            if (movingMarker || movementPad.hitsStick(x, y, 1)) {
+                movementPointer = event.getPointerId(0);
+                touchOffsetX = x - (movingMarker ? movementPad.markerX() : movementPad.x());
+                touchOffsetY = y - (movingMarker ? movementPad.markerY() : movementPad.y());
+                return true;
+            }
+        }
+        return super.onInterceptTouchEvent(event);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (movementPointer == -1) return super.onTouchEvent(event);
+        int action = event.getActionMasked();
+        int pointer = event.findPointerIndex(movementPointer);
+        boolean releasing = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
+                && pointer == event.getActionIndex();
+        if (pointer >= 0 && (action == MotionEvent.ACTION_MOVE || releasing)) {
+            float x = event.getX(pointer) - touchOffsetX;
+            float y = event.getY(pointer) - touchOffsetY;
+            if (movingMarker) movementPad.moveMarker(x, y);
+            else movementPad.moveStick(x, y);
+            invalidate();
+        }
+        if (releasing || action == MotionEvent.ACTION_CANCEL) movementPointer = -1;
+        return true;
     }
 
     private static int clampPos(int val, int max) {
@@ -220,7 +288,7 @@ public class ControlEditorLayout extends LoadableButtonLayout {
         private final Paint linePaint = new Paint();
         private final Paint edgePaint = new Paint();
         private final Rect edgeRect = new Rect();
-        private final Rect bounds = new Rect();
+        private float[] gridLines = new float[0];
         public GridDrawable() {
             linePaint.setColor(defaultLineColor);
             linePaint.setStrokeWidth(1f);
@@ -231,27 +299,35 @@ public class ControlEditorLayout extends LoadableButtonLayout {
 
         @Override
         public void draw(@NonNull Canvas canvas) {
-            int gridHLines = bounds.width() / gridPitch;
-            int gridVLines = bounds.height() / gridPitch;
-            for(int h = 1; h < gridHLines; h++) {
-                int displayLine = bounds.left + h * gridPitch;
-                canvas.drawLine(displayLine, edgeRect.top, displayLine, edgeRect.bottom, linePaint);
-            }
-
-            for(int v = 1; v <= gridVLines; v++) {
-                int displayLine = bounds.top + v * gridPitch;
-                canvas.drawLine(edgeRect.left, displayLine, edgeRect.right, displayLine, linePaint);
-            }
-
+            if (gridLines.length != 0) canvas.drawLines(gridLines, linePaint);
             canvas.drawRect(edgeRect, edgePaint);
         }
 
         public void updateBounds() {
-            bounds.set(getBounds());
-            bounds.offset(paddingLeft, paddingTop);
-            edgeRect.set(bounds);
-            edgeRect.right = edgeRect.left + ((edgeRect.width() / gridPitch) * gridPitch);
-            edgeRect.bottom = edgeRect.top + ((edgeRect.height() / gridPitch) * gridPitch);
+            edgeRect.set(getBounds());
+            edgeRect.left += paddingLeft;
+            edgeRect.top += paddingTop;
+            int columns = Math.max(0, (edgeRect.right - paddingLeft - getPaddingRight()) / gridPitch);
+            int rows = Math.max(0, (edgeRect.bottom - paddingTop - getPaddingBottom()) / gridPitch);
+            edgeRect.right = edgeRect.left + columns * gridPitch;
+            edgeRect.bottom = edgeRect.top + rows * gridPitch;
+            int lineCount = Math.max(0, columns - 1) + Math.max(0, rows - 1);
+            if (gridLines.length != lineCount * 4) gridLines = new float[lineCount * 4];
+            int index = 0;
+            for (int column = 1; column < columns; column++) {
+                int x = edgeRect.left + column * gridPitch;
+                gridLines[index++] = x;
+                gridLines[index++] = edgeRect.top;
+                gridLines[index++] = x;
+                gridLines[index++] = edgeRect.bottom;
+            }
+            for (int row = 1; row < rows; row++) {
+                int y = edgeRect.top + row * gridPitch;
+                gridLines[index++] = edgeRect.left;
+                gridLines[index++] = y;
+                gridLines[index++] = edgeRect.right;
+                gridLines[index++] = y;
+            }
         }
 
         @Override

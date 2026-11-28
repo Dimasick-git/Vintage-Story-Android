@@ -7,8 +7,10 @@ import android.os.Build;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.AttributeSet;
+import android.view.KeyEvent;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
@@ -22,10 +24,11 @@ import git.artdeell.dnbootstrap.glfw.KeyCodes;
 public class TouchCharInput extends EditText {
     private static final String DEFAULT_CHARS = " ";
     private boolean keyboardRequestPending = false;
+    private final Watcher watcher = new Watcher();
     public TouchCharInput(@NonNull Context context, @Nullable AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         setText(DEFAULT_CHARS);
-        super.addTextChangedListener(new Watcher());
+        super.addTextChangedListener(watcher);
     }
 
     public TouchCharInput(@NonNull Context context, @Nullable AttributeSet attrs) {
@@ -71,6 +74,47 @@ public class TouchCharInput extends EditText {
             keyboardRequestPending = true;
             requestFocus();
         }
+    }
+
+    @Override
+    public void onEditorAction(int actionCode) {
+        if (actionCode == EditorInfo.IME_ACTION_SEND || actionCode == EditorInfo.IME_ACTION_DONE
+                || actionCode == EditorInfo.IME_ACTION_UNSPECIFIED) {
+            submitInput();
+        } else {
+            super.onEditorAction(actionCode);
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        return isEnter(keyCode) || super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (!isEnter(keyCode)) return super.onKeyUp(keyCode, event);
+        if (!event.isCanceled()) submitInput();
+        return true;
+    }
+
+    private static boolean isEnter(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER;
+    }
+
+    private void submitInput() {
+        GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_ENTER, KeyCodes.GLFW_PRESS, 0);
+        GLFW.sendKeyEvent(KeyCodes.GLFW_KEY_ENTER, KeyCodes.GLFW_RELEASE, 0);
+        // Reset the keyboard's mirror without sending deletions to the game.
+        watcher.internalChanges = true;
+        try {
+            setText(DEFAULT_CHARS);
+        } finally {
+            watcher.internalChanges = false;
+        }
+        InputMethodManager input = getContext().getSystemService(InputMethodManager.class);
+        if (input != null) input.hideSoftInputFromWindow(getWindowToken(), 0);
+        clearFocus();
     }
 
     private void requestShowIme() {

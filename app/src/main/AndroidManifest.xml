@@ -26,8 +26,6 @@
             android:screenOrientation="sensorLandscape">
         </activity>
 
-        <activity android:name=".WorldRestartActivity" android:exported="false"
-            android:process=":worldrestart" android:screenOrientation="sensorLandscape" />
         <activity android:name=".ManageDataActivity" android:exported="true"/>
 
         <provider

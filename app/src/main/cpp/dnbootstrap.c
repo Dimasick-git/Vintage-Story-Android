@@ -30,7 +30,10 @@ static double hotbar_bounds[4];
 static double minimap_bounds[4];
 static atomic_bool map_requested;
 static atomic_bool background_save_requested;
-static atomic_bool world_closed;
+static atomic_bool app_backgrounded;
+static atomic_bool surface_gone;
+static pthread_mutex_t foreground_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t foreground_changed = PTHREAD_COND_INITIALIZER;
 static atomic_int reduce_view_requested;
 static pthread_mutex_t open_target_lock = PTHREAD_MUTEX_INITIALIZER;
 static char open_target[PATH_MAX];
@@ -44,7 +47,6 @@ JNIEXPORT void vsmobile_clear_minimap(void) {
 
 JNIEXPORT void vsmobile_set_screen(int screen) {
     atomic_store(&game_screen, screen);
-    if (screen != 0) atomic_store(&world_closed, false);
     if (screen != 1) atomic_store(&reduce_view_requested, 0);
     atomic_store(&background_save_requested, false);
     atomic_store(&keyboard_requested, false);
@@ -55,15 +57,6 @@ JNIEXPORT void vsmobile_set_screen(int screen) {
     hotbar_bounds[2] = 0;
     pthread_mutex_unlock(&hud_bounds_lock);
     vsmobile_clear_minimap();
-}
-
-JNIEXPORT void vsmobile_notify_world_closed(void) {
-    atomic_store(&world_closed, true);
-}
-
-JNIEXPORT jboolean JNICALL
-Java_git_artdeell_dnbootstrap_input_ControlLayout_takeWorldClosed(JNIEnv *env, jclass type) {
-    return atomic_exchange(&world_closed, false);
 }
 
 JNIEXPORT jboolean JNICALL
@@ -88,8 +81,64 @@ JNIEXPORT int vsmobile_take_view_reduction(void) {
 }
 
 JNIEXPORT void JNICALL
-Java_git_artdeell_dnbootstrap_MainActivity_requestBackgroundSave(JNIEnv *env, jclass type) {
-    if (atomic_load(&game_screen) == 1) atomic_store(&background_save_requested, true);
+Java_git_artdeell_dnbootstrap_MainActivity_setAppBackgrounded(JNIEnv *env, jclass type, jboolean backgrounded) {
+    pthread_mutex_lock(&foreground_lock);
+    if (backgrounded && !atomic_load(&app_backgrounded) && atomic_load(&game_screen) == 1)
+        atomic_store(&background_save_requested, true);
+    atomic_store(&app_backgrounded, backgrounded != JNI_FALSE);
+    pthread_cond_broadcast(&foreground_changed);
+    pthread_mutex_unlock(&foreground_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_git_artdeell_dnbootstrap_NativeSurfaceListener_setSurfaceGone(JNIEnv *env, jclass type, jboolean gone) {
+    pthread_mutex_lock(&foreground_lock);
+    atomic_store(&surface_gone, gone != JNI_FALSE);
+    pthread_cond_broadcast(&foreground_changed);
+    pthread_mutex_unlock(&foreground_lock);
+}
+
+JNIEXPORT int vsmobile_is_backgrounded(void) {
+    return atomic_load(&app_backgrounded);
+}
+
+static bool can_park_renderer(void) {
+    // Surface destruction needs one more swap to detach the window EGL surface.
+    return atomic_load(&app_backgrounded) && atomic_load(&surface_gone);
+}
+
+JNIEXPORT int vsmobile_worker_idle_delay(int milliseconds) {
+    return can_park_renderer() && milliseconds < 40 ? 40 : milliseconds;
+}
+
+JNIEXPORT int vsmobile_wait_for_foreground(void) {
+    if (!can_park_renderer()) return 0;
+
+    typedef void (*audio_device_proc)(void *);
+    void *audio = dlopen("libopenal.so", RTLD_NOW | RTLD_NOLOAD);
+    void *device = NULL;
+    audio_device_proc resume_audio = NULL;
+    if (audio) {
+        void *(*current_context)(void) = dlsym(audio, "alcGetCurrentContext");
+        void *(*context_device)(void *) = dlsym(audio, "alcGetContextsDevice");
+        void *(*get_proc)(void *, const char *) = dlsym(audio, "alcGetProcAddress");
+        void *context = current_context ? current_context() : NULL;
+        device = context && context_device ? context_device(context) : NULL;
+        if (device && get_proc) {
+            audio_device_proc pause_audio = (audio_device_proc)get_proc(device, "alcDevicePauseSOFT");
+            resume_audio = (audio_device_proc)get_proc(device, "alcDeviceResumeSOFT");
+            if (pause_audio && resume_audio) pause_audio(device);
+            else resume_audio = NULL;
+        }
+    }
+
+    pthread_mutex_lock(&foreground_lock);
+    while (can_park_renderer()) pthread_cond_wait(&foreground_changed, &foreground_lock);
+    pthread_mutex_unlock(&foreground_lock);
+
+    if (resume_audio) resume_audio(device);
+    if (audio) dlclose(audio);
+    return 1;
 }
 
 JNIEXPORT int vsmobile_take_background_save(void) {

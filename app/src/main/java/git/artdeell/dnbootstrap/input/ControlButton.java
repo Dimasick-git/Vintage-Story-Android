@@ -7,6 +7,7 @@ import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.widget.TextViewCompat;
 
 import git.artdeell.dnbootstrap.R;
 import git.artdeell.dnbootstrap.glfw.GLFW;
@@ -30,6 +31,11 @@ public class ControlButton extends androidx.appcompat.widget.AppCompatTextView i
         this.controlButtonData = controlButtonData;
         setLayoutParams(controlButtonData.layoutParams);
         setText(controlButtonData.label);
+        if (isInventorySplitButton()) {
+            setMaxLines(1);
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(this, 8, 16, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
     }
 
     public ControlButton(@NonNull Context context) {
@@ -105,6 +111,12 @@ public class ControlButton extends androidx.appcompat.widget.AppCompatTextView i
 
     boolean isCrouchToggle() {
         return controlButtonData.isCrouchToggle();
+    }
+
+    boolean isInventorySplitButton() {
+        return !controlButtonData.showInGame && controlButtonData.showInMenu
+                && controlButtonData.keyCodes[0] == KeyCodes.SPECIAL_KEY_MOUSE_RIGHT
+                && controlButtonData.keyCodes[1] == 0;
     }
 
     void updateKnownLabel(boolean russian) {

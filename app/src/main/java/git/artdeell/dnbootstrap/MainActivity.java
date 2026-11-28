@@ -16,7 +16,6 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Debug;
-import android.os.Process;
 import android.os.SystemClock;
 import android.view.Display;
 import android.view.LayoutInflater;
@@ -58,8 +57,6 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     private View layoutEditor;
 
     private static boolean isRunning = false;
-    private static int closedWorlds;
-    private boolean restarting;
     private final ScheduledExecutorService memoryWorker = Executors.newSingleThreadScheduledExecutor(
             work -> new Thread(work, "Game memory monitor"));
     private final Debug.MemoryInfo gameMemory = new Debug.MemoryInfo();
@@ -152,17 +149,6 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         }
     }
 
-    public void onGameWorldClosed() {
-        if (++closedWorlds >= 2) {
-            restartInMenu();
-            return;
-        }
-        memoryWorker.execute(() -> {
-            long pssKiB = Debug.getPss();
-            if (pssKiB >= 3L * 1024 * 1024) runOnUiThread(this::restartInMenu);
-        });
-    }
-
     private void checkGameMemory() {
         if (!isWorldRunning()) return;
         long now = SystemClock.elapsedRealtime();
@@ -177,16 +163,15 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         requestMemoryRelief(trim, save);
     }
 
-    private void restartInMenu() {
-        if (restarting || isFinishing() || !hasWindowFocus() || !controlLayout.isInMenu()) return;
-        restarting = true;
-        startActivity(new Intent(this, WorldRestartActivity.class)
-                .putExtra(WorldRestartActivity.PREVIOUS_PID, Process.myPid()));
-    }
-
     @RequiresApi(api = Build.VERSION_CODES.TIRAMISU)
     private void registerOnBackInvoked() {
         getOnBackInvokedDispatcher().registerOnBackInvokedCallback(PRIORITY_DEFAULT, this::onBackPressed);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        setAppBackgrounded(false);
     }
 
     @Override
@@ -198,8 +183,13 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     @Override
     protected void onPause() {
         if (memoryChecks != null) memoryChecks.cancel(false);
-        requestBackgroundSave();
         super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        setAppBackgrounded(true);
     }
 
     @Override
@@ -216,10 +206,14 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         controlLayoutParent.removeView(controlLayout);
         layoutEditor = LayoutInflater.from(this).inflate(R.layout.controls_editor, controlLayoutParent, false);
         ControlEditorLayout editorLayout = layoutEditor.findViewById(R.id.control_layout_editor);
+        editorLayout.setPadding(controlLayout.getPaddingLeft(), controlLayout.getPaddingTop(),
+                controlLayout.getPaddingRight(), controlLayout.getPaddingBottom());
         editorLayout.load(current);
+        layoutEditor.findViewById(R.id.editor_settings_button).setOnClickListener(v -> editorLayout.showLayoutSettings());
         layoutEditor.findViewById(R.id.editor_add_button).setOnClickListener(v -> editorLayout.addButton());
         layoutEditor.findViewById(R.id.editor_done_button).setOnClickListener(v -> exitLayoutEditor());
         controlLayoutParent.addView(layoutEditor);
+        layoutEditor.requestApplyInsets();
     }
 
     @Override
@@ -232,6 +226,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
         editorParent.removeView(layoutEditor);
         controlLayout.load(saved);
         editorParent.addView(controlLayout);
+        controlLayout.requestApplyInsets();
         layoutEditor = null;
     }
 
@@ -256,7 +251,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     public static native int runDotnet(String dotnetRoot, String vsDir, String logPath, String entry);
-    private static native void requestBackgroundSave();
+    private static native void setAppBackgrounded(boolean backgrounded);
     private static native boolean isWorldRunning();
     private static native void requestMemoryRelief(boolean trim, boolean save);
     public static native void updateDisplayProperties(int width, int height, int display_hz);

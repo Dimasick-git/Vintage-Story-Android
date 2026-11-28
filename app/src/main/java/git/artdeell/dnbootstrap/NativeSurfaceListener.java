@@ -14,10 +14,14 @@ public class NativeSurfaceListener implements SurfaceHolder.Callback {
     @Override
     public void surfaceCreated(SurfaceHolder surfaceHolder) {
         GLFW.nativeSurfaceCreated(surfaceHolder.getSurface());
+        setSurfaceGone(false);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
         GLFW.nativeSurfaceDestroyed();
+        setSurfaceGone(true);
     }
+
+    private static native void setSurfaceGone(boolean gone);
 }
