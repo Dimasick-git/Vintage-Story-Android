@@ -1,5 +1,6 @@
 package git.artdeell.dnbootstrap;
 
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -31,7 +32,7 @@ public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtr
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         AppDirs appDirs = new AppDirs(getFilesDir());
-        if (appDirs.isFullyInstalled() && !hasPendingGameUpdate(appDirs)) {
+        if (!needsPreparation(this, appDirs)) {
             exit();
             return;
         }
@@ -56,9 +57,10 @@ public class AssetsCheckActivity extends AppCompatActivity implements AssetsExtr
         startExtraction(gameUri, false);
     }
 
-    private boolean hasPendingGameUpdate(AppDirs dirs) {
+    static boolean needsPreparation(Context context, AppDirs dirs) {
+        if (!dirs.isFullyInstalled()) return true;
         try {
-            return BundledGameUpdate.pendingRevision(getAssets(), dirs) != null;
+            return BundledGameUpdate.pendingRevision(context.getAssets(), dirs) != null;
         } catch (IOException error) {
             return true;
         }

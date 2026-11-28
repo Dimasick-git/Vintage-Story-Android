@@ -72,6 +72,12 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (AppUpdates.OPEN_UPDATE.equals(getIntent().getAction())
+                && AssetsCheckActivity.needsPreparation(this, new AppDirs(getFilesDir()))) {
+            startActivity(new Intent(this, AssetsCheckActivity.class));
+            finish();
+            return;
+        }
         setContentView(R.layout.activity_main);
         SurfaceView surfaceView = findViewById(R.id.surface_view);
         touchCharInput = findViewById(R.id.touch_char_input);
@@ -87,6 +93,13 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
             isRunning = true;
             new Thread(this::kickstart).start();
         }
+        appUpdates.openNotification(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (appUpdates != null) appUpdates.openNotification(intent);
     }
 
     private void updateDisplayProps() {
@@ -161,7 +174,13 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     }
 
     public void onGameMenuShown() {
-        if (appUpdates != null && layoutEditor == null) appUpdates.check(false);
+        if (appUpdates != null && layoutEditor == null) appUpdates.onMenuShown();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (appUpdates != null) appUpdates.onPermissionResult(requestCode);
     }
 
     @Override
@@ -200,7 +219,7 @@ public class MainActivity extends Activity implements SoftInputCallback, LayoutE
     @Override
     protected void onResume() {
         super.onResume();
-        memoryChecks = memoryWorker.scheduleWithFixedDelay(this::checkGameMemory, 8, 8, TimeUnit.SECONDS);
+        if (!isFinishing()) memoryChecks = memoryWorker.scheduleWithFixedDelay(this::checkGameMemory, 8, 8, TimeUnit.SECONDS);
     }
 
     @Override
