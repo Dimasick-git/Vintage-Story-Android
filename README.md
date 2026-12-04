@@ -30,7 +30,7 @@
 
 ## Возможности
 
-- **Полноценный клиент на Android** — порт на базе **Vintage Story 1.22.7** (`.NET 10`, `ANGLE / LTW`, `OpenAL`, `GLFW`) с автономной распаковкой данных при первом запуске.
+- **Клиент Android** на базе **Vintage Story 1.22.7** (`.NET 10`, `ANGLE / LTW`, `OpenAL`, `GLFW`) с автономной распаковкой данных при первом запуске.
 - **Сенсорное управление и редактор `⚙`** — стик с автобегом, наэкранные кнопки с автоматическим переключением подписей под язык интерфейса (RU/EN), прямое нажатие на слоты хотбара, удобная работа с инвентарём и чатом. Сетка редактора охватывает весь экран, включая область рядом с вырезом камеры.
 - **Оптимизация памяти и жизненного цикла** — новый профиль стартует с пресетом «Минимум»; на устройствах с 4 ГБ ОЗУ применяются уменьшенные кэши геометрии, моделей и частиц, а редкие звуки подгружаются с накопителя при первом воспроизведении. При сворачивании одиночный мир сохраняется и ставится на паузу, а рендер и фоновая индексация приостанавливаются.
 - **Локальные профили, Wi-Fi и FPlay** — играйте офлайн или в локальной сети под локальным профилем, либо войдите через аккаунт `FPlay`.
@@ -133,13 +133,13 @@
 
 <!--RYAZHENKA-ECOSYSTEM-->
 
-## 🥛 Экосистема Ryazhenka
+## Экосистема Ryazhenka
 
 [![Ryazhenka CFW](https://img.shields.io/badge/Ryazhenka-CFW-c55a2b?style=for-the-badge&logo=nintendoswitch&logoColor=white)](https://github.com/Dimasick-git/Ryzhenka)
 [![экосистема все проекты](https://img.shields.io/badge/%D1%8D%D0%BA%D0%BE%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D0%B0-%D0%B2%D1%81%D0%B5%20%D0%BF%D1%80%D0%BE%D0%B5%D0%BA%D1%82%D1%8B-3e6b48?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Dimasick-git/Ryzhenka#-экосистема)
 [![Telegram сообщество](https://img.shields.io/badge/Telegram-%D1%81%D0%BE%D0%BE%D0%B1%D1%89%D0%B5%D1%81%D1%82%D0%B2%D0%BE-2CA5E0?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/Ryazhenkacfw)
 
-**Vintage Story Android** — часть **Ryazhenka CFW**, раздел «🎮 Порты игр».
+**Vintage Story Android** — часть **Ryazhenka CFW**, раздел «Порты игр».
 
 - Карта связей и все проекты — в [хабе Ryzhenka](https://github.com/Dimasick-git/Ryzhenka#-экосистема).
 
