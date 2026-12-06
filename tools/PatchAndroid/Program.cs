@@ -90,6 +90,7 @@ Patch("VintagestoryAPI.dll", module =>
     PatchMeshRecycler(module);
     PatchChunkMeshSnapshots(module);
     PatchSortableChunkQueue(module);
+    PatchPrimitiveArraySerialization(module);
 });
 
 Patch("VintagestoryLib.dll", module =>
@@ -140,19 +141,24 @@ Patch("VintagestoryLib.dll", module =>
     PatchTransparencyStorage(module);
     PatchLiveGraphics(module);
     PatchMinimumGraphics(module, start, defaultGuiScale);
+    PatchDynamicLightSelection(module);
     PatchAndroidViewDistance(module);
     PatchAndroidMemoryPressure(module);
     PatchChunkCompressionScan(module);
     PatchChunkLockBackoff(module);
     PatchChunkUploadBudget(module);
     PatchNearbyChunkPriority(module);
+    UseCachedUploadPose(module);
     UseChunkMeshSnapshots(module);
     PatchChunkDecorScratch(module);
+    ReuseChunkPoolLocationList(module);
+    ReuseNearbyEntityList(module);
 
     PatchTouchUi(module);
     ReuseDialogFrameSnapshot(module);
     PatchWorldReturn(module);
     PatchBackgroundSave(module);
+    DeferBlockEntityWriter(module);
     PatchAndroidBackgroundPause(module);
     PatchCreativeSearch(module);
     SkipDisabledServerProfiling(module);
@@ -551,7 +557,7 @@ static MethodDefinition CopyMethod(MethodDefinition source, TypeDefinition owner
             TypeReference type => module.ImportReference(type),
             ParameterDefinition parameter => target.Parameters[parameter.Index],
             VariableDefinition local => target.Body.Variables[local.Index],
-            null or sbyte or int or float => input.Operand,
+            null or sbyte or int or float or double => input.Operand,
             _ => throw new InvalidDataException("Unexpected instruction in " + source.FullName + ": " + input)
         };
         target.Body.Instructions.Add(output);
@@ -979,6 +985,181 @@ static void PatchChunkDecorScratch(ModuleDefinition module)
     process.Body.GetILProcessor().InsertAfter(allocate, Instruction.Create(OpCodes.Call, acquire));
     InsertBefore(process, releaseAfter.Next, Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldloc_0),
         Instruction.Create(OpCodes.Call, release));
+}
+
+static void ReuseChunkPoolLocationList(ModuleDefinition module)
+{
+    var owner = module.GetType("Vintagestory.Client.NoObf.TesselatedChunk");
+    var uploadMethods = owner.Methods.Where(m => m.Name is "AddCenterToPools" or "AddEdgeToPools").ToArray();
+    if (uploadMethods.Length != 2) throw new InvalidDataException("Missing chunk upload methods");
+    var allocations = uploadMethods.Select(m => m.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference { DeclaringType.Name: "List`1" })).ToArray();
+    var constructor = (MethodReference)allocations[0].Operand;
+    var list = constructor.DeclaringType;
+    var (acquire, release) = AddThreadLocalList(owner, constructor, "uploadPoolLocations",
+        "AcquireUploadPoolLocations", "ReleaseUploadPoolLocations", 256);
+    foreach (var (upload, allocate) in uploadMethods.Zip(allocations))
+    {
+        if (upload.Body.HasExceptionHandlers || allocate.Next.OpCode != OpCodes.Stloc_1 ||
+            upload.Body.Variables[1].VariableType.FullName != list.FullName)
+            throw new InvalidDataException("Unexpected upload scratch lifetime");
+        var begin = allocate.Next.Next;
+        var after = upload.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "SetPoolLocations" }).Next;
+        allocate.OpCode = OpCodes.Call;
+        allocate.Operand = acquire;
+        ReleaseScratchInFinally(upload, begin, after, upload.Body.Variables[1], release);
+    }
+}
+
+static void ReuseNearbyEntityList(ModuleDefinition module)
+{
+    var query = Find(module, "Vintagestory.Common.GameMain", "GetEntitiesAround");
+    var allocate = query.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference { DeclaringType.Name: "List`1" });
+    var list = ((MethodReference)allocate.Operand).DeclaringType;
+    if (query.Body.HasExceptionHandlers || allocate.Next.Operand is not VariableDefinition scratch ||
+        scratch.VariableType.FullName != list.FullName)
+        throw new InvalidDataException("Unexpected nearby entity search");
+    var constructor = new MethodReference(".ctor", module.TypeSystem.Void, list) { HasThis = true };
+    constructor.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+    var (acquire, release) = AddThreadLocalList(query.DeclaringType, constructor, "nearbyEntities",
+        "AcquireNearbyEntities", "ReleaseNearbyEntities", 512);
+    // The original query kept the first X coordinate on the evaluation
+    // stack during setup. A protected region must start with an empty stack.
+    var minimumX = query.Body.Instructions.First(i => i.OpCode == OpCodes.Conv_I4);
+    var defaultPredicate = query.Body.Instructions.Single(i => i.OpCode == OpCodes.Starg_S &&
+        i.Operand is ParameterDefinition { Name: "matches" });
+    var saveColumn = defaultPredicate.Next;
+    if (minimumX.Previous.OpCode != OpCodes.Div || saveColumn.OpCode != OpCodes.Stloc_S ||
+        saveColumn.Operand is not VariableDefinition column)
+        throw new InvalidDataException("Unexpected initial search column");
+    InsertBefore(query, minimumX.Next, Instruction.Create(OpCodes.Stloc, column));
+    Retarget(query, saveColumn, saveColumn.Next);
+    query.Body.GetILProcessor().Remove(saveColumn);
+
+    var begin = allocate.Next.Next;
+    InsertBefore(query, allocate, Instruction.Create(OpCodes.Ldc_I4_0));
+    allocate.OpCode = OpCodes.Call;
+    allocate.Operand = acquire;
+
+    // ToArray returns an independent snapshot to callers. The search list is
+    // returned even when a mod's predicate throws or calls the query again.
+    var done = query.Body.Instructions.Single(i => i.OpCode == OpCodes.Ret);
+    var result = new VariableDefinition(query.ReturnType);
+    query.Body.Variables.Add(result);
+    var loadResult = Instruction.Create(OpCodes.Ldloc, result);
+    InsertBefore(query, done, Instruction.Create(OpCodes.Stloc, result), loadResult);
+    ReleaseScratchInFinally(query, begin, loadResult, scratch, release);
+}
+
+static (MethodDefinition Acquire, MethodDefinition Release) AddThreadLocalList(
+    TypeDefinition owner, MethodReference constructor, string fieldName, string acquireName, string releaseName, int maxCapacity)
+{
+    var module = owner.Module;
+    var list = constructor.DeclaringType;
+    var scratch = new FieldDefinition(fieldName, Mono.Cecil.FieldAttributes.Private |
+        Mono.Cecil.FieldAttributes.Static, list);
+    scratch.CustomAttributes.Add(new CustomAttribute(module.ImportReference(typeof(ThreadStaticAttribute).GetConstructor([])!)));
+    owner.Fields.Add(scratch);
+
+    var ensure = new MethodReference("EnsureCapacity", module.TypeSystem.Int32, list) { HasThis = true };
+    ensure.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+    var capacity = new MethodReference("get_Capacity", module.TypeSystem.Int32, list) { HasThis = true };
+    var clear = new MethodReference("Clear", module.TypeSystem.Void, list) { HasThis = true };
+    const Mono.Cecil.MethodAttributes helper = Mono.Cecil.MethodAttributes.Private | Mono.Cecil.MethodAttributes.Static;
+    var acquire = new MethodDefinition(acquireName, helper, list);
+    acquire.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+    owner.Methods.Add(acquire);
+    var il = acquire.Body.GetILProcessor();
+    var reserve = Instruction.Create(OpCodes.Dup);
+    il.Emit(OpCodes.Ldsfld, scratch);
+    il.Emit(OpCodes.Ldnull);
+    il.Emit(OpCodes.Stsfld, scratch);
+    il.Emit(OpCodes.Dup);
+    il.Emit(OpCodes.Brtrue, reserve);
+    il.Emit(OpCodes.Pop);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Newobj, constructor);
+    il.Emit(OpCodes.Ret);
+    il.Append(reserve);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Callvirt, ensure);
+    il.Emit(OpCodes.Pop);
+    il.Emit(OpCodes.Ret);
+
+    var release = new MethodDefinition(releaseName, helper, module.TypeSystem.Void);
+    release.Parameters.Add(new ParameterDefinition(list));
+    owner.Methods.Add(release);
+    il = release.Body.GetILProcessor();
+    var released = Instruction.Create(OpCodes.Ret);
+    // Keep only bounded storage and release references to the previous items.
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Callvirt, capacity);
+    il.Emit(OpCodes.Ldc_I4, maxCapacity);
+    il.Emit(OpCodes.Bgt, released);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Callvirt, clear);
+    il.Emit(OpCodes.Ldarg_0);
+    il.Emit(OpCodes.Stsfld, scratch);
+    il.Append(released);
+    return (acquire, release);
+}
+
+static void ReleaseScratchInFinally(MethodDefinition method, Instruction begin, Instruction after,
+    VariableDefinition scratch, MethodDefinition release)
+{
+    var cleanup = Instruction.Create(OpCodes.Ldloc, scratch);
+    InsertBefore(method, after, Instruction.Create(OpCodes.Leave, after),
+        cleanup, Instruction.Create(OpCodes.Call, release), Instruction.Create(OpCodes.Endfinally));
+    method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+    {
+        TryStart = begin,
+        TryEnd = cleanup,
+        HandlerStart = cleanup,
+        HandlerEnd = after,
+    });
+}
+
+static void PatchPrimitiveArraySerialization(ModuleDefinition module)
+{
+    var serializer = module.GetType("Vintagestory.API.Util.FastSerializer");
+    var writes = serializer.Methods.Where(m => m.Name == "Write").ToArray();
+    foreach (var (type, load) in new[] { (module.TypeSystem.UInt16, OpCodes.Ldelem_U2), (module.TypeSystem.Int32, OpCodes.Ldelem_I4) })
+    {
+        var write = writes.Single(m => m.Parameters.Count == 3 &&
+            m.Parameters[2].ParameterType is GenericInstanceType sequence &&
+            sequence.ElementType.Name == "IEnumerable`1" && sequence.GenericArguments[0].FullName == type.FullName);
+        var scalar = writes.Single(m => m.Parameters.Count == 2 && m.Parameters[1].ParameterType.FullName == type.FullName);
+        var writeByte = (MethodReference)write.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "WriteByte" }).Operand;
+        var writeWide = (MethodReference)write.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "WriteTwoBytes" }).Operand;
+        var original = write.Body.Instructions[0];
+        var array = new VariableDefinition(new ArrayType(type));
+        var tag = new VariableDefinition(module.TypeSystem.Int32);
+        var index = new VariableDefinition(module.TypeSystem.Int32);
+        write.Body.Variables.Add(array);
+        write.Body.Variables.Add(tag);
+        write.Body.Variables.Add(index);
+        var element = Instruction.Create(OpCodes.Ldarg_0);
+        var wide = Instruction.Create(OpCodes.Ldarg_0);
+        var next = Instruction.Create(OpCodes.Ldloc, index);
+        var test = Instruction.Create(OpCodes.Ldloc, index);
+        var entry = Instruction.Create(OpCodes.Ldloc, tag);
+        // Arrays use the original scalar encoder and tag rules. Leave other
+        // enumerables on the original path so custom iterators keep their behavior.
+        InsertBefore(write, original, Instruction.Create(OpCodes.Ldarg_2), Instruction.Create(OpCodes.Isinst, array.VariableType),
+            Instruction.Create(OpCodes.Stloc, array), Instruction.Create(OpCodes.Ldloc, array), Instruction.Create(OpCodes.Brfalse, original),
+            Instruction.Create(OpCodes.Ldarg_1), Instruction.Create(OpCodes.Ldc_I4_8), Instruction.Create(OpCodes.Mul), Instruction.Create(OpCodes.Stloc, tag),
+            Instruction.Create(OpCodes.Ldc_I4_0), Instruction.Create(OpCodes.Stloc, index), Instruction.Create(OpCodes.Br, test),
+            entry, Instruction.Create(OpCodes.Ldc_I4, 128), Instruction.Create(OpCodes.Bge, wide),
+            Instruction.Create(OpCodes.Ldarg_0), Instruction.Create(OpCodes.Ldloc, tag), Instruction.Create(OpCodes.Conv_U1),
+            Instruction.Create(OpCodes.Callvirt, writeByte), Instruction.Create(OpCodes.Br, element),
+            wide, Instruction.Create(OpCodes.Ldloc, tag), Instruction.Create(OpCodes.Callvirt, writeWide),
+            element, Instruction.Create(OpCodes.Ldloc, array), Instruction.Create(OpCodes.Ldloc, index),
+            Instruction.Create(load), Instruction.Create(OpCodes.Call, scalar),
+            next, Instruction.Create(OpCodes.Ldc_I4_1), Instruction.Create(OpCodes.Add), Instruction.Create(OpCodes.Stloc, index),
+            test, Instruction.Create(OpCodes.Ldloc, array), Instruction.Create(OpCodes.Ldlen), Instruction.Create(OpCodes.Conv_I4),
+            Instruction.Create(OpCodes.Blt, entry), Instruction.Create(OpCodes.Ret));
+    }
 }
 
 static void PatchEntityGrowth(ModuleDefinition module)
@@ -1650,6 +1831,69 @@ static void PatchNearbyChunkPriority(ModuleDefinition module)
     InsertBefore(recalc, original, prepare.ToArray());
 }
 
+static void UseCachedUploadPose(ModuleDefinition module)
+{
+    var recalc = Find(module, "Vintagestory.Client.NoObf.TesselatedChunk", "RecalcPriority");
+    var update = CopyMethod(recalc, recalc.DeclaringType, "RecalcPriorityForUploadPose", Mono.Cecil.MethodAttributes.Assembly);
+    var setup = update.Body.Instructions.Take(4).ToArray();
+    if (setup[0].OpCode != OpCodes.Ldarg_1 || setup[1].Operand is not MethodReference { Name: "get_Entity" } ||
+        setup[2].Operand is not MethodReference { Name: "get_Pos" } ||
+        setup[3].Operand is not VariableDefinition position || setup[3].OpCode != OpCodes.Stloc)
+        throw new InvalidDataException("Unexpected chunk priority setup");
+    var il = update.Body.GetILProcessor();
+    foreach (var instruction in setup) il.Remove(instruction);
+    update.Parameters.Clear();
+    var owner = module.GetType("Vintagestory.Client.NoObf.ChunkTesselatorManager");
+    var pose = new[] {
+        ("uploadOrderX", "get_XInt"), ("uploadOrderYChunk", "get_InternalY"),
+        ("uploadOrderZ", "get_ZInt"), ("uploadOrderYaw", "get_CameraYaw")
+    };
+    foreach (var (name, getter) in pose)
+    {
+        var field = owner.Fields.Single(f => f.Name == name);
+        var parameter = new ParameterDefinition(name, Mono.Cecil.ParameterAttributes.None, field.FieldType);
+        update.Parameters.Add(parameter);
+        var reads = update.Body.Instructions.Where(i => i.Operand is MethodReference m && m.Name == getter).ToArray();
+        if (reads.Length == 0) throw new InvalidDataException("Missing chunk priority read: " + getter);
+        foreach (var read in reads)
+        {
+            var load = read.Previous;
+            if (load.Operand != position && (getter != "get_CameraYaw" || load.OpCode != OpCodes.Ldarg_1))
+                throw new InvalidDataException("Unexpected chunk priority coordinate");
+            load.OpCode = OpCodes.Ldarg;
+            load.Operand = parameter;
+            if (getter == "get_InternalY")
+            {
+                var convert = read.Next;
+                var chunkBits = convert.Next;
+                var shift = chunkBits.Next;
+                if (convert.OpCode != OpCodes.Conv_I4 || chunkBits.OpCode != OpCodes.Ldc_I4_5 || shift.OpCode != OpCodes.Shr)
+                    throw new InvalidDataException("Unexpected vertical chunk coordinate");
+                il.Remove(convert);
+                il.Remove(chunkBits);
+                il.Remove(shift);
+            }
+            il.Remove(read);
+        }
+    }
+    update.Body.Variables.Remove(position);
+
+    // OnBeforeFrame already captured all four values under the queue lock.
+    // Feed the same pose to every comparison without fetching the player again.
+    var callback = owner.Methods.Single(m => m.Name.StartsWith("<OnBeforeFrame>") && m.HasBody &&
+        m.Body.Instructions.Any(i => i.Operand is MethodReference reference && reference.FullName == recalc.FullName));
+    callback.Body.Instructions.Clear();
+    il = callback.Body.GetILProcessor();
+    il.Emit(OpCodes.Ldarg_1);
+    foreach (var (name, _) in pose)
+    {
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, owner.Fields.Single(f => f.Name == name));
+    }
+    il.Emit(OpCodes.Call, update);
+    il.Emit(OpCodes.Ret);
+}
+
 static void PatchMusicQueue(ModuleDefinition module)
 {
     var queue = Find(module, "Vintagestory.Client.NoObf.SystemMusicEngine", "ProcessTrackQueue");
@@ -1905,6 +2149,30 @@ static void PatchBackgroundSave(ModuleDefinition module)
         target.Name == "Process");
     // This loop runs even while the Android surface and the local world are paused.
     InsertBefore(embedded, process, Instruction.Create(OpCodes.Dup), Instruction.Create(OpCodes.Call, handle));
+}
+
+static void DeferBlockEntityWriter(ModuleDefinition module)
+{
+    var write = Find(module, "Vintagestory.Server.ServerChunk", "FastSerializeBlockEntities");
+    var allocate = write.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+        i.Operand is MethodReference { DeclaringType.FullName: "System.IO.BinaryWriter" });
+    var loadStream = allocate.Previous;
+    var saveWriter = allocate.Next;
+    var reset = write.Body.Instructions.Single(i => i.Operand is MethodReference { Name: "Reset" }).Previous;
+    if (loadStream.OpCode != OpCodes.Ldloc_0 || saveWriter.OpCode != OpCodes.Stloc_1 ||
+        !write.Body.InitLocals || reset.Previous.OpCode != OpCodes.Stloc_S)
+        throw new InvalidDataException("Unexpected chunk block entity writer");
+
+    // Most terrain chunks have no block entities. Create one writer on the
+    // first item, outside the per-entity error handler, and reuse it for the rest.
+    var ready = Instruction.Create(OpCodes.Nop);
+    InsertBefore(write, reset, Instruction.Create(OpCodes.Ldloc_1), Instruction.Create(OpCodes.Brtrue, ready),
+        Instruction.Create(OpCodes.Ldloc_0), Instruction.Create(OpCodes.Newobj, (MethodReference)allocate.Operand),
+        Instruction.Create(OpCodes.Stloc_1), ready);
+    var il = write.Body.GetILProcessor();
+    il.Remove(loadStream);
+    il.Remove(allocate);
+    il.Remove(saveWriter);
 }
 
 static void ReuseDialogFrameSnapshot(ModuleDefinition module)
@@ -2387,6 +2655,58 @@ static void CacheRenderArrayLiterals(MethodDefinition render, params string[] fi
         foreach (var instruction in initialize) il.Remove(instruction);
     }
     ExpandBranches(render);
+}
+
+static void PatchDynamicLightSelection(ModuleDefinition module)
+{
+    var frame = Find(module, "Vintagestory.Client.NoObf.SystemRenderPlayerEffects", "onBeforeRender");
+    var limit = frame.DeclaringType.Fields.Single(f => f.Name == "maxDynLights");
+    var reset = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Stfld &&
+        i.Operand is FieldReference { Name: "PointLightsCount" });
+    var perception = frame.Body.Instructions.Single(i => i.OpCode == OpCodes.Ldfld &&
+        i.Operand is FieldReference { Name: "api" }).Previous.Previous;
+    var closure = frame.Body.Instructions[0];
+    var storeClosure = closure.Next;
+    if (closure.OpCode != OpCodes.Newobj || storeClosure.OpCode != OpCodes.Stloc_0 ||
+        perception.OpCode != OpCodes.Ldarg_0)
+        throw new InvalidDataException("Unexpected dynamic light update");
+
+    // Reset the shader before skipping the light search. Perception effects
+    // still run every frame, including when the user turns dynamic lights off.
+    InsertBefore(frame, reset.Next, Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, limit), Instruction.Create(OpCodes.Ldc_I4_0),
+        Instruction.Create(OpCodes.Ble, perception),
+        Instruction.Create(OpCodes.Newobj, (MethodReference)closure.Operand), Instruction.Create(OpCodes.Stloc_0));
+    var il = frame.Body.GetILProcessor();
+    il.Remove(closure);
+    il.Remove(storeClosure);
+
+    // LINQ keeps the same stable distance order and only materializes as
+    // many nearby lights as the shader can accept.
+    var materialize = frame.Body.Instructions.Single(i => IsCall(i, "System.Linq.Enumerable", "ToArray"));
+    var source = (GenericInstanceMethod)materialize.Operand;
+    var take = typeof(Enumerable).GetMethods().Single(m => m.Name == nameof(Enumerable.Take) &&
+        m.GetParameters()[1].ParameterType == typeof(int));
+    var bounded = new GenericInstanceMethod(module.ImportReference(take));
+    bounded.GenericArguments.Add(source.GenericArguments.Single());
+    InsertBefore(frame, materialize, Instruction.Create(OpCodes.Ldarg_0),
+        Instruction.Create(OpCodes.Ldfld, limit), Instruction.Create(OpCodes.Call, bounded));
+
+    var lightFilter = frame.DeclaringType.NestedTypes.SelectMany(t => t.Methods).Single(m =>
+        m.HasBody && m.Name.Contains("<onBeforeRender>") && m.ReturnType.MetadataType == MetadataType.Boolean);
+    var reads = lightFilter.Body.Instructions.Where(i =>
+        i.Operand is MethodReference { Name: "get_LightHsv" }).ToArray();
+    if (reads.Length != 2 || reads[0].Next.OpCode != OpCodes.Brfalse_S || reads[0].Next.Next != reads[1].Previous)
+        throw new InvalidDataException("Unexpected entity light filter");
+    var isNull = reads[0].Next;
+    var noLight = (Instruction)isNull.Operand;
+    InsertBefore(lightFilter, isNull, Instruction.Create(OpCodes.Dup));
+    isNull.OpCode = OpCodes.Brtrue;
+    isNull.Operand = reads[1].Next;
+    InsertBefore(lightFilter, reads[1].Previous, Instruction.Create(OpCodes.Pop), Instruction.Create(OpCodes.Br, noLight));
+    il = lightFilter.Body.GetILProcessor();
+    il.Remove(reads[1].Previous);
+    il.Remove(reads[1]);
 }
 
 static void PatchLiveGraphics(ModuleDefinition module)
